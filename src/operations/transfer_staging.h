@@ -78,6 +78,8 @@ namespace luciole::transfer {
     std::function<void(const std::shared_ptr<const CopyEffect>&, int)> recordCopy;
     std::function<std::shared_ptr<const CopiedMoveEffect>(const Source&, const Location&, int, int, bool)>
         prepareCopiedMove;
+    // Called if a native move that was expected to rename in place falls back to streaming a copy.
+    std::function<void()> onRenameFallback;
     bool allowMerge = true;
     OperationHistory* operationHistory = nullptr;
     std::optional<Location> exactTarget;

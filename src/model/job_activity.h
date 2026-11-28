@@ -15,8 +15,12 @@ namespace luciole {
     ActivityState state = ActivityState::Preparing;
     std::optional<float> progress;
     std::shared_ptr<const std::string> report;
-    // Transfer only: the row's live meters line, and every measured field for the details dialog.
-    std::string meters, info;
+    // Transfer only: every measured field for the details dialog.
+    std::string info;
+    // Inline row presentation for running jobs: formatted percentage beside the bar, header right
+    // (speed or phase), split telemetry row (bytes/files left, remaining time right), and active item name.
+    std::string progressText, statusRight, detailLeft, detailRight, currentItem;
+    bool progressPending = false; // Show an empty track while measuring source size.
     bool finished = false, canCancel = false, canRetry = false, canReview = false;
     bool failed() const { return state == ActivityState::Failed || state == ActivityState::Partial; }
   };

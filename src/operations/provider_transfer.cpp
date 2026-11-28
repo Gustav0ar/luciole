@@ -314,10 +314,10 @@ namespace {
       fail(error);
     }
   }
-  // `fileDone` hears about each regular file once its copy is verified, so progress can count files.
+  // `observers` hears about each entry name as it starts and each verified regular file as it finishes.
   void copy(
       const Tree& tree, const Location& target, const CancelToken& token, std::atomic<std::uint64_t>& bytes,
-      const std::function<void()>& fileDone
+      const transfer::Work* observers = nullptr
   ) {
     check(token);
     destinationName(*target.parent(), *target.basename());
@@ -327,10 +327,15 @@ namespace {
     if (folder(tree.captured.get())) {
       mkdir(target, token);
       for (const auto& child : tree.children) {
-        copy(child, target.child(*child.source.basename()), token, bytes, fileDone);
+        copy(child, target.child(*child.source.basename()), token, bytes, observers);
       }
       copyFolderAttributes(tree.captured.get(), target, token);
     } else {
+      if (observers && observers->nameObserver) {
+        if (const auto base = tree.source.basename()) {
+          observers->nameObserver(*base);
+        }
+      }
       GError* error = nullptr;
       std::pair<std::atomic<std::uint64_t>*, goffset> progress{&bytes, 0};
       if (!g_file_copy(
@@ -352,8 +357,8 @@ namespace {
               && g_file_info_get_size(written.get()) != g_file_info_get_size(tree.captured.get()))) {
         throwFileError(FileErrorKind::Changed, "The provider did not report a complete copy.");
       }
-      if (fileDone && g_file_info_get_file_type(written.get()) == G_FILE_TYPE_REGULAR) {
-        fileDone();
+      if (observers && observers->fileObserver && g_file_info_get_file_type(written.get()) == G_FILE_TYPE_REGULAR) {
+        observers->fileObserver();
       }
     }
   }
@@ -539,7 +544,6 @@ struct luciole::ProviderTransfer::State {
   TransferRequest request;
   std::optional<Location> exactTarget;
   OperationHistory* operationHistory = nullptr;
-  std::function<void()> fileDone;
   std::vector<std::unique_ptr<Node>> roots;
   std::size_t entries = 0;
   bool collectingRemote = false;
@@ -570,7 +574,7 @@ struct luciole::ProviderTransfer::State {
     try {
       std::size_t count = 0;
       auto tree = capture(node.source, work.token, count, 0, listedFacts(node.source, node.captured.get()));
-      copy(tree, node.parent.child(stage.name()).child("item"), work.token, work.bytes, work.fileObserver);
+      copy(tree, node.parent.child(stage.name()).child("item"), work.token, work.bytes, &work);
       validate(tree, work.token);
       const auto validateDestination = [&] {
         unchanged(parentInfo, info(node.parent, work.token, false, node.parent.isAdmin()).get(), false);
@@ -647,8 +651,10 @@ struct luciole::ProviderTransfer::State {
     }
   }
 
-  std::optional<Tree>
-  stageItem(const Node& node, const Location& item, const CancelToken& token, std::atomic<std::uint64_t>& bytes) const {
+  std::optional<Tree> stageItem(
+      const Node& node, const Location& item, const CancelToken& token, std::atomic<std::uint64_t>& bytes,
+      const transfer::Work* observers = nullptr
+  ) const {
     if (actionFor(node) == TransferAction::Link) {
       const auto path = transferLinkTarget(node.source, node.parent);
       if (!path) {
@@ -663,7 +669,7 @@ struct luciole::ProviderTransfer::State {
     }
     std::size_t count = 0;
     auto tree = capture(node.source, token, count, 0, listedFacts(node.source, node.captured.get()));
-    copy(tree, item, token, bytes, fileDone);
+    copy(tree, item, token, bytes, observers);
     validate(tree, token);
     return tree;
   }
@@ -1063,7 +1069,7 @@ struct luciole::ProviderTransfer::State {
       std::shared_ptr<const ProviderCopyEffect> remoteProof;
       try {
         const auto &item = stage.item, &backup = stage.previous;
-        auto tree = stageItem(node, item, token, bytes);
+        auto tree = stageItem(node, item, token, bytes, nativeCopies);
         remoteProof = prepareHistory(node, target, item, static_cast<bool>(existing), token);
         auto operation = operationHistory ? operationHistory->prepareProvider(node.source, target, item) : nullptr;
         validateParent();
@@ -1191,11 +1197,11 @@ std::size_t luciole::ProviderTransfer::retryable() const {
 }
 std::vector<luciole::TransferResult> luciole::ProviderTransfer::run(
     const CancelToken& token, std::atomic<std::uint64_t>& bytes, std::atomic<std::size_t>& completed,
-    const Choose& choose, transfer::Work* nativeCopies, bool captureRemoteHistory
+    const Choose& choose, transfer::Work* nativeCopies, bool captureRemoteHistory,
+    const std::function<void(std::span<const Location>)>& measure
 ) {
   auto& state = *m_state;
   state.operationHistory = nativeCopies ? nativeCopies->operationHistory : nullptr;
-  state.fileDone = nativeCopies ? nativeCopies->fileObserver : std::function<void()>{};
   const bool retry = !state.roots.empty();
   transfer::Writeback localWriteback;
   auto& writeback = nativeCopies ? nativeCopies->writeback : localWriteback;
@@ -1235,8 +1241,54 @@ std::vector<luciole::TransferResult> luciole::ProviderTransfer::run(
   }
   std::vector<TransferResult> results;
   results.reserve(state.roots.size());
-  std::set<std::string> seen;
-  for (auto& node : state.roots) {
+  // Classify support and duplicate/nested URI coverage once so measurement and execution share the same root set.
+  std::vector<bool> supported(state.roots.size(), false);
+  std::vector<bool> covered(state.roots.size(), false);
+  bool allSupported = true;
+  if (!retry && state.request.sources.size() <= 4096) {
+    for (std::size_t i = 0; i < state.roots.size(); ++i) {
+      supported[i] = transferSupported(state.roots[i]->source, state.roots[i]->parent);
+      allSupported &= supported[i];
+    }
+    std::set<std::string> seen;
+    for (std::size_t i = 0; i < state.roots.size(); ++i) {
+      if (token.cancelled()) {
+        break;
+      }
+      if (!supported[i]) {
+        continue;
+      }
+      const auto& node = state.roots[i];
+      covered[i] = !seen.insert(node->source.uri()).second;
+      if (!covered[i] && state.request.action != TransferAction::Link) {
+        for (std::size_t j = 0; j < state.roots.size(); ++j) {
+          if (j != i && supported[j] && transferLocationInside(node->source, state.roots[j]->source)) {
+            covered[i] = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (measure) {
+    std::vector<Location> uncovered;
+    const bool measurable = !retry
+        && state.request.action != TransferAction::Link
+        && state.request.sources.size() <= 4096
+        && !token.cancelled()
+        && allSupported;
+    if (measurable) {
+      uncovered.reserve(state.roots.size());
+      for (std::size_t i = 0; i < state.roots.size(); ++i) {
+        if (!covered[i]) {
+          uncovered.push_back(state.roots[i]->source);
+        }
+      }
+    }
+    measure(uncovered);
+  }
+  for (std::size_t i = 0; i < state.roots.size(); ++i) {
+    auto& node = state.roots[i];
     if (retry && retries(*node) == 0) {
       completed.fetch_add(1);
       continue;
@@ -1256,21 +1308,14 @@ std::vector<luciole::TransferResult> luciole::ProviderTransfer::run(
       if (state.request.action == TransferAction::Link && !transferLinkTarget(node->source, node->parent)) {
         throwFileError(FileErrorKind::Unsupported, "Symbolic links require the same local or SFTP server namespace.");
       }
-      bool covered = false;
-      if (!retry) {
-        covered = !seen.insert(node->source.uri()).second;
-        for (const auto& other : state.roots) {
-          if (state.request.action != TransferAction::Link
-              && other.get() != node.get()
-              && transferLocationInside(node->source, other->source)) {
-            covered = true;
-            break;
-          }
-        }
-      }
-      if (covered) {
+      if (covered[i]) {
         node->result.outcome = TransferOutcome::Skipped;
       } else {
+        if (nativeCopies && nativeCopies->nameObserver) {
+          if (const auto base = node->source.basename()) {
+            nativeCopies->nameObserver(*base);
+          }
+        }
         state.execute(*node, token, bytes, choose, nativeCopies, writeback, retry);
       }
     } catch (...) {

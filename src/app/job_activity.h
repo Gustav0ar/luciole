@@ -9,5 +9,5 @@ namespace luciole {
 
 // Main-thread snapshots of service facts only. Never performs filesystem I/O or provider queries.
 std::optional<luciole::JobActivity> jobActivity(const OperationJob& job, bool details = false);
-// The row line of a running transfer: bytes, speed, files and time left, then the current item.
-std::string transferMetersText(const luciole::TransferProgress& measured);
+// Populates the inline progress, percentage, speed, totals, ETA and current item fields for a running transfer.
+void applyTransferMeters(const luciole::TransferProgress& measured, luciole::JobActivity& activity);

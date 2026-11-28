@@ -144,15 +144,136 @@ namespace {
     write(fixture.source("tree/nested/leaf"), std::string(2048, 'b'));
     luciole::CancelToken token;
     const auto folder = luciole::estimateSource(location(fixture.source("tree")), token, {});
-    TEST_CHECK(folder && folder->bytes == 1024 + 2048 && folder->files == 2 && !folder->partial);
+    TEST_CHECK(folder.bytes == 1024 + 2048 && folder.files == 2 && !folder.partial);
     const auto single = luciole::estimateSource(location(fixture.source("plain")), token, {});
-    TEST_CHECK(single && single->bytes == 4096 && single->files == 1);
+    TEST_CHECK(single.bytes == 4096 && single.files == 1);
     // A folder publishes running totals as it is scanned instead of one answer at the end.
     std::vector<std::uint64_t> samples;
     const auto counted = luciole::estimateSource(location(fixture.source("tree")), token, [&](const auto& value) {
       samples.push_back(value.bytes);
     });
-    TEST_CHECK(samples.size() >= 2 && samples.front() == 0 && samples.back() == counted->bytes);
+    TEST_CHECK(samples.size() >= 2 && samples.front() == 0 && samples.back() == counted.bytes);
+    // The bounded network-mount walker reports exact totals within budget and marks partial when budget expires.
+    std::vector<std::uint64_t> netSamples;
+    const auto netFolder = luciole::estimateSource(
+        location(fixture.source("tree")), token, [&](const auto& value) { netSamples.push_back(value.bytes); },
+        {.networkBudget = std::chrono::seconds(5), .forceNetworkWalk = true}
+    );
+    TEST_CHECK(netFolder.bytes == 1024 + 2048 && netFolder.files == 2 && !netFolder.partial);
+    TEST_CHECK(netSamples.size() >= 2 && netSamples.front() == 0 && netSamples.back() == netFolder.bytes);
+    const auto netBounded = luciole::estimateSource(
+        location(fixture.source("tree")), token, {},
+        {.networkBudget = std::chrono::milliseconds(0), .forceNetworkWalk = true}
+    );
+    TEST_CHECK(netBounded.partial && netBounded.network);
+    // Cancellation stops a native walk cleanly before start and mid-scan, leaving a partial lower bound.
+    {
+      luciole::CancelToken cancelled;
+      cancelled.cancel();
+      const auto stopped = luciole::estimateSource(location(fixture.source("tree")), cancelled, {});
+      TEST_CHECK(stopped.partial && stopped.files == 0 && stopped.bytes == 0);
+
+      fs::create_directories(fixture.source("cancel_mid"));
+      for (int i = 0; i < 80; ++i) {
+        write(fixture.source("cancel_mid/f" + std::to_string(i)), "x");
+      }
+      luciole::CancelToken midCancel;
+      const auto midStopped =
+          luciole::estimateSource(location(fixture.source("cancel_mid")), midCancel, [&](const auto& value) {
+            if (value.files > 0) {
+              midCancel.cancel();
+            }
+          });
+      TEST_CHECK(midStopped.partial && midStopped.files > 0 && midStopped.files < 80);
+      fs::remove_all(fixture.source("cancel_mid"));
+    }
+    // Symlink target lengths never inflate byte totals on local folders, and provider regular-file-only
+    // estimation skips symlinks while marking totals partial so file counts match ProviderTransfer.
+    {
+      fs::create_directories(fixture.source("links_only"));
+      fs::create_symlink("a_long_target_path_that_never_streams", fixture.source("links_only/sym"));
+      const auto linkFolder = luciole::estimateSource(location(fixture.source("links_only")), token, {});
+      TEST_CHECK(linkFolder.bytes == 0 && linkFolder.files == 1 && !linkFolder.partial);
+
+      write(fixture.source("links_only/empty"), "");
+      const auto providerEstimate =
+          luciole::estimateSource(location(fixture.source("links_only")), token, {}, {.regularFilesOnly = true});
+      TEST_CHECK(providerEstimate.bytes == 0 && providerEstimate.files == 1 && providerEstimate.partial);
+      const auto providerLinkOnly =
+          luciole::estimateSource(location(fixture.source("links_only/sym")), token, {}, {.regularFilesOnly = true});
+      TEST_CHECK(providerLinkOnly.bytes == 0 && providerLinkOnly.files == 0 && providerLinkOnly.partial);
+    }
+    // Duplicate and nested selections are deduplicated before estimation so totals are never inflated.
+    {
+      luciole::TransferService dedup;
+      pump.run(
+          dedup,
+          {location(fixture.source("tree")), location(fixture.source("tree/inner")), location(fixture.source("tree"))},
+          fixture.destination(""), TransferAction::Copy
+      );
+      const auto stats = dedup.progress();
+      TEST_CHECK(stats.bytesTotal == 1024 + 2048 && stats.bytes == stats.bytesTotal && stats.filesTotal == 2);
+      fs::remove_all(fixture.destination("tree"));
+    }
+    // Selecting a symlink-to-directory alongside a file reached through that symlink copies both;
+    // executor-side coverage ensures the file's payload bytes are still measured.
+    {
+      fs::create_directory_symlink(fixture.source("tree"), fixture.source("tree_link"));
+      luciole::TransferService symlinked;
+      pump.run(
+          symlinked, {location(fixture.source("tree_link")), location(fixture.source("tree_link/inner"))},
+          fixture.destination(""), TransferAction::Copy
+      );
+      const auto stats = symlinked.progress();
+      TEST_CHECK(stats.bytesTotal == 1024 && stats.bytes == 1024 && stats.filesTotal == 2 && stats.files == 2);
+      fs::remove(fixture.destination("tree_link"));
+      fs::remove(fixture.destination("inner"));
+      fs::remove(fixture.source("tree_link"));
+    }
+    // Rate smoothing clears stale ETA after a full 3-second stall even with 200ms timer ticks, then recovers,
+    // and large reflink or saturating deltas above 2^63 do not overflow or trigger llround domain errors.
+    {
+      luciole::TransferRateMeter meter;
+      const auto t0 = luciole::TransferRateMeter::Clock::now();
+      (void)meter.sampleAt(t0, 0);
+      const auto burst = meter.sampleAt(t0 + std::chrono::milliseconds(500), 500000);
+      TEST_CHECK(burst.live && *burst.live > 0 && burst.smoothed && *burst.smoothed > 0);
+      luciole::TransferRateMeter::Reading stalled;
+      for (int step = 1; step <= 16; ++step) {
+        stalled = meter.sampleAt(t0 + std::chrono::milliseconds(500 + step * 200), 500000);
+      }
+      TEST_CHECK(stalled.live && *stalled.live == 0 && !stalled.smoothed);
+      const auto recovered = meter.sampleAt(t0 + std::chrono::milliseconds(4200), 1000000);
+      TEST_CHECK(recovered.live && *recovered.live > 0 && recovered.smoothed && *recovered.smoothed > 0);
+
+      luciole::TransferRateMeter huge;
+      (void)huge.sampleAt(t0, 0);
+      constexpr std::uint64_t kTwentyTiB = 20ULL * 1024ULL * 1024ULL * 1024ULL * 1024ULL;
+      const auto reflink = huge.sampleAt(t0 + std::chrono::milliseconds(500), kTwentyTiB);
+      TEST_CHECK(reflink.live && *reflink.live == kTwentyTiB * 2ULL);
+
+      luciole::TransferRateMeter saturated;
+      (void)saturated.sampleAt(t0, 0);
+      const auto maxRate =
+          saturated.sampleAt(t0 + std::chrono::milliseconds(500), std::numeric_limits<std::uint64_t>::max());
+      TEST_CHECK(
+          maxRate.live == std::numeric_limits<std::uint64_t>::max()
+          && maxRate.smoothed == std::numeric_limits<std::uint64_t>::max()
+      );
+    }
+    // Unsupported remote sources skip estimation and keep provider rejection errors intact.
+    {
+      luciole::TransferService unsupported;
+      pump.run(
+          unsupported, {luciole::Location::fromUri("http://example.invalid/item")}, fixture.destination(""),
+          TransferAction::Copy
+      );
+      TEST_CHECK(
+          unsupported.results().size() == 1
+          && unsupported.results().front().outcome == TransferOutcome::Failed
+          && !unsupported.progress().bytesTotal
+      );
+    }
     luciole::TransferService service;
     pump.run(
         service, {location(fixture.source("plain")), location(fixture.source("tree"))}, fixture.destination(""),
@@ -177,6 +298,33 @@ namespace {
     TEST_CHECK(!renamed.bytesTotal && !renamed.filesTotal && !renamed.estimating);
     TEST_CHECK(renamed.completed == 1 && renamed.total == 1 && renamed.bytes == 0);
     TEST_CHECK(fs::exists(fixture.destination("later")) && !fs::exists(fixture.source("later")));
+    // A mixed-mount move (one same-mount rename + one cross-mount copy) preserves the exact total of the
+    // cross-mount source without marking it partial on its expected EXDEV.
+    if (::access("/dev/shm", W_OK) == 0) {
+      Fixture remote("/dev/shm");
+      struct stat destStat{};
+      struct stat remoteStat{};
+      if (::stat(fixture.destination("").c_str(), &destStat) == 0
+          && ::stat(remote.source("").c_str(), &remoteStat) == 0
+          && destStat.st_dev != remoteStat.st_dev) {
+        write(fixture.source("local_rename"), "same mount");
+        write(remote.source("cross_copy"), std::string(1536, 'z'));
+        luciole::TransferService mixed;
+        pump.run(
+            mixed, {location(fixture.source("local_rename")), location(remote.source("cross_copy"))},
+            fixture.destination(""), TransferAction::Move
+        );
+        const auto stats = mixed.progress();
+        TEST_CHECK(
+            stats.bytesTotal == 1536
+            && stats.bytes == 1536
+            && stats.filesTotal == 1
+            && stats.files == 1
+            && !stats.partial
+        );
+        TEST_CHECK(fs::exists(fixture.destination("local_rename")) && fs::exists(fixture.destination("cross_copy")));
+      }
+    }
   }
   void testWriteback(Pump& pump) {
     Fixture fixture;

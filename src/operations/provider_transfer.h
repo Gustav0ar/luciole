@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 
 namespace luciole {
   namespace transfer {
@@ -23,7 +24,8 @@ namespace luciole {
     // Local copies can reuse native publication hooks; optional provider history also covers eligible Moves.
     std::vector<TransferResult>
     run(const CancelToken& token, std::atomic<std::uint64_t>& bytes, std::atomic<std::size_t>& completed,
-        const Choose& choose, transfer::Work* nativeCopies = nullptr, bool captureRemoteHistory = false);
+        const Choose& choose, transfer::Work* nativeCopies = nullptr, bool captureRemoteHistory = false,
+        const std::function<void(std::span<const Location>)>& measure = {});
     std::shared_ptr<const CopyReceipt> takeCopyReceipt(const CancelToken& token);
     std::shared_ptr<const MoveReceipt> takeMoveReceipt(const CancelToken& token);
     // Counts committed copy/link leaves, excluding merges/skips, only when the whole selection completed.

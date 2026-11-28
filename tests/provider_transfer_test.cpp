@@ -517,13 +517,17 @@ namespace {
     fs::remove_all(root);
   }
 
-  // Transfers measure local, phone and camera sources before copying; other providers stay unmeasured.
+  // Transfers measure local, phone/camera and supported remote provider sources; device roots and unsupported
+  // schemes stay unmeasured.
   void measurableSources() {
     const auto uri = [](const char* text) { return Location::fromUri(text); };
     TEST_CHECK(luciole::measurableSource(Location::fromPath("/tmp/photo.jpg")));
     TEST_CHECK(luciole::measurableSource(uri("mtp://Xiaomi_Redmi_Note_11_c4f4af9c/Internal%20shared%20storage/DCIM")));
     TEST_CHECK(luciole::measurableSource(uri("gphoto2://Canon_EOS/store_00010001/DCIM/100CANON/IMG_0001.JPG")));
-    TEST_CHECK(!luciole::measurableSource(uri("sftp://host/home/me/file.txt")));
+    TEST_CHECK(luciole::measurableSource(uri("sftp://host/home/me/file.txt")));
+    TEST_CHECK(luciole::measurableSource(uri("smb://server/share/file.txt")));
+    TEST_CHECK(luciole::measurableSource(uri("dav://host/remote/file.txt")));
+    TEST_CHECK(!luciole::measurableSource(uri("http://example.invalid/file.txt")));
     // The device itself is not an item on it.
     TEST_CHECK(!luciole::measurableSource(uri("mtp://Xiaomi_Redmi_Note_11_c4f4af9c/")));
   }
@@ -575,10 +579,29 @@ namespace {
     const auto linked = luciole::estimateGioSource(tree, {}, {});
     TEST_CHECK(linked.files == 3 && linked.bytes == 8 && linked.partial);
     TEST_CHECK(luciole::estimateGioSource(tree.child("missing"), {}, {}).partial);
+    // An unreadable provider source returns a partial estimate so earlier measured sources in a
+    // multi-source selection keep their lower-bound totals.
+    const auto missing = luciole::estimateSource(tree.child("missing"), {}, {});
+    TEST_CHECK(missing.partial && missing.bytes == 0 && missing.files == 0);
     CancelToken cancelled;
     cancelled.cancel();
     const auto stopped = luciole::estimateGioSource(tree, cancelled, {});
     TEST_CHECK(stopped.partial && stopped.files == 0);
+    // Depth 128 leaves match ProviderTransfer's limit; a regular file at depth 129 marks partial without counting.
+    {
+      auto deep = root / "deep";
+      for (int i = 0; i < 128; ++i) {
+        deep /= "d";
+      }
+      fs::create_directories(deep);
+      write(deep.parent_path() / "ok.txt", "ok");
+      const auto atLimit = luciole::estimateGioSource(Location::fromPath((root / "deep").native()), {}, {});
+      TEST_CHECK(!atLimit.partial && atLimit.files == 1 && atLimit.bytes == 2);
+      write(deep / "leaf.txt", "deep");
+      const auto overLimit = luciole::estimateGioSource(Location::fromPath((root / "deep").native()), {}, {});
+      TEST_CHECK(overLimit.partial && overLimit.files == 1 && overLimit.bytes == 2);
+      fs::remove_all(root / "deep");
+    }
   }
 
   void downloadHistory(const fs::path& root, const Location& remote, const fs::path& backend) {

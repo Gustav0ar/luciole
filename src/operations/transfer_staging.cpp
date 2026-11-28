@@ -209,6 +209,9 @@ namespace luciole::transfer {
             if (work.discardPreparedMove) {
               work.discardPreparedMove(proof);
             }
+            if (work.onRenameFallback) {
+              work.onRenameFallback();
+            }
             return NativeMove::Fallback; // No exchange occurred; use the verified copy/remove path instead.
           }
           result.outcome = Partial;
@@ -230,6 +233,9 @@ namespace luciole::transfer {
         }
       }
       if (replace) {
+        if (work.onRenameFallback) {
+          work.onRenameFallback();
+        }
         return NativeMove::Fallback;
       }
       work.check();
@@ -253,6 +259,9 @@ namespace luciole::transfer {
         return NativeMove::Done;
       }
       if (errno == EXDEV) {
+        if (work.onRenameFallback) {
+          work.onRenameFallback();
+        }
         return NativeMove::Fallback;
       }
       if (errno != EEXIST) {

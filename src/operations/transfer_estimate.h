@@ -3,19 +3,30 @@
 #include "fs/cancel_token.h"
 #include "fs/location.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <optional>
 
 namespace luciole {
   struct SourceEstimate {
     std::uint64_t bytes = 0;
     std::size_t files = 0;
     bool partial = false;
+    bool network = false; // True when network or provider I/O was used (charged to the shared network budget).
+    std::chrono::microseconds probeDuration{0}; // Time spent in native lstat/open/fstatfs classification probes.
   };
 
-  // Local items, and items on a phone or camera; other providers move bytes nobody can measure up front.
+  struct SourceEstimateOptions {
+    // Wall-clock cap for recursive directory scans on network mounts and remote providers.
+    std::chrono::milliseconds networkBudget = std::chrono::seconds(5);
+    // Count regular files only and mark links/special entries partial (matches ProviderTransfer file counting).
+    bool regularFilesOnly = false;
+    // Forces the bounded network-mount deadline even on local storage (used by unit tests).
+    bool forceNetworkWalk = false;
+  };
+
+  // Supported local, device and remote provider sources whose size can be measured up front.
   bool measurableSource(const Location& source);
 
   // Measures any GIO location by listing it: regular files and their bytes. Links, special files, unreadable folders,
@@ -24,7 +35,8 @@ namespace luciole {
       const Location& source, const CancelToken& token, const std::function<void(const SourceEstimate&)>& publish
   );
 
-  std::optional<SourceEstimate> estimateSource(
-      const Location& source, const CancelToken& token, const std::function<void(const SourceEstimate&)>& publish
+  SourceEstimate estimateSource(
+      const Location& source, const CancelToken& token, const std::function<void(const SourceEstimate&)>& publish,
+      SourceEstimateOptions options = {}
   );
 } // namespace luciole

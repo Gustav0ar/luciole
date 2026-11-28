@@ -21,12 +21,15 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <deque>
 #include <fcntl.h>
 #include <filesystem>
 #include <glib.h>
+#include <limits>
 #include <map>
 #include <set>
+#include <span>
 #include <sys/stat.h>
 #include <tuple>
 #include <utility>
@@ -108,8 +111,6 @@ namespace {
     std::atomic<std::size_t> completed{0}, expectedFiles{0}, filesDone{0};
     std::atomic<std::uint64_t> expectedBytes{0};
     std::atomic<bool> totalsKnown{false}, totalsPartial{false}, estimating{false};
-    // True once a path that reports finished files runs: native copies and downloads from a phone or camera.
-    std::atomic<bool> fileCounting{false};
     std::atomic<std::shared_ptr<const std::string>> currentName;
     // Clears every counter. History replay measures nothing, so it passes `measuring` false.
     void reset(bool measuring) {
@@ -120,52 +121,83 @@ namespace {
       totalsKnown.store(false);
       totalsPartial.store(false);
       estimating.store(measuring);
-      fileCounting.store(false);
       currentName.store(nullptr);
     }
-  };
-
-  // Estimates bytes per second from reader-side samples of the byte counter. Reads closer together
-  // than kSampleGap reuse the last estimate, so several pages observing one job cannot collapse the
-  // measurement window. Main loop only.
-  class RateMeter {
-  public:
-    std::optional<std::uint64_t> sample(std::uint64_t bytes) {
-      const auto now = Clock::now();
-      if (!m_samples.empty() && now - m_samples.back().first < kSampleGap) {
-        return m_rate;
-      }
-      m_samples.emplace_back(now, bytes);
-      while (m_samples.size() > 1 && now - m_samples.front().first > kWindow) {
-        m_samples.pop_front();
-      }
-      // Every older sample aged out, so the last rate describes a past moment.
-      if (m_samples.size() == 1) {
-        m_rate.reset();
-      }
-      const auto span = std::chrono::duration_cast<std::chrono::microseconds>(now - m_samples.front().first).count();
-      if (m_samples.size() > 1 && span >= 400000) {
-        m_rate = (bytes - m_samples.front().second) * 1000000U / static_cast<std::uint64_t>(span);
-      }
-      return m_rate;
-    }
-    void reset() {
-      m_samples.clear();
-      m_rate.reset();
-    }
-
-  private:
-    using Clock = std::chrono::steady_clock;
-    static constexpr auto kSampleGap = std::chrono::milliseconds(100);
-    static constexpr auto kWindow = std::chrono::seconds(3);
-    std::deque<std::pair<Clock::time_point, std::uint64_t>> m_samples;
-    std::optional<std::uint64_t> m_rate;
   };
 
   luciole::FileError cancelledError() {
     return {.kind = luciole::FileErrorKind::Cancelled, .message = "Transfer cancelled."};
   }
 } // namespace
+
+luciole::TransferRateMeter::Reading luciole::TransferRateMeter::sampleAt(Clock::time_point now, std::uint64_t bytes) {
+  if (!m_samples.empty() && now - m_samples.back().first < kSampleGap) {
+    return {m_rate, smoothedValue()};
+  }
+  if (!m_lastProgressAt || bytes > m_lastBytes) {
+    m_lastBytes = bytes;
+    m_lastProgressAt = now;
+  }
+  m_samples.emplace_back(now, bytes);
+  while (m_samples.size() > 1 && now - m_samples.front().first > kWindow) {
+    m_samples.pop_front();
+  }
+  // Every older sample aged out, so the last rate describes a past moment.
+  if (m_samples.size() == 1) {
+    m_rate.reset();
+    m_etaRate.reset();
+    m_lastSmoothAt.reset();
+  }
+  const auto span = std::chrono::duration_cast<std::chrono::microseconds>(now - m_samples.front().first).count();
+  if (m_samples.size() > 1 && span >= 400000) {
+    const auto spanUs = static_cast<std::uint64_t>(span);
+    const std::uint64_t delta = bytes >= m_samples.front().second ? bytes - m_samples.front().second : 0;
+    constexpr std::uint64_t kMicrosPerSec = 1000000U;
+    const std::uint64_t whole = delta / spanUs;
+    const std::uint64_t rem = delta % spanUs;
+    const std::uint64_t current = whole >= std::numeric_limits<std::uint64_t>::max() / kMicrosPerSec
+        ? std::numeric_limits<std::uint64_t>::max()
+        : whole * kMicrosPerSec + (rem * kMicrosPerSec) / spanUs;
+    m_rate = current;
+    if (current == 0) {
+      // Clear stale ETA once bytes have not advanced for a full window.
+      if (m_lastProgressAt && now - *m_lastProgressAt >= kWindow) {
+        m_etaRate.reset();
+        m_lastSmoothAt.reset();
+      }
+    } else if (!m_etaRate || !m_lastSmoothAt) {
+      m_etaRate = static_cast<double>(current);
+      m_lastSmoothAt = now;
+    } else {
+      const double dt = std::chrono::duration<double>(now - *m_lastSmoothAt).count();
+      const double alpha = 1.0 - std::exp(-std::clamp(dt, 0.0, 30.0) / kEtaTauSeconds);
+      m_etaRate = *m_etaRate + alpha * (static_cast<double>(current) - *m_etaRate);
+      m_lastSmoothAt = now;
+    }
+  }
+  return {m_rate, smoothedValue()};
+}
+
+void luciole::TransferRateMeter::reset() {
+  m_samples.clear();
+  m_rate.reset();
+  m_etaRate.reset();
+  m_lastSmoothAt.reset();
+  m_lastBytes = 0;
+  m_lastProgressAt.reset();
+}
+
+std::optional<std::uint64_t> luciole::TransferRateMeter::smoothedValue() const {
+  if (!m_etaRate || !std::isfinite(*m_etaRate) || *m_etaRate < 0.5) {
+    return {};
+  }
+  constexpr double kTwoPow64 = 0x1p64;
+  const double rounded = std::round(*m_etaRate);
+  if (rounded >= kTwoPow64) {
+    return std::numeric_limits<std::uint64_t>::max();
+  }
+  return static_cast<std::uint64_t>(rounded);
+}
 
 struct luciole::TransferService::State {
   std::function<void()> changed;
@@ -177,7 +209,7 @@ struct luciole::TransferService::State {
   std::optional<std::chrono::steady_clock::time_point> startedAt, finishedAt;
   std::atomic<std::uint64_t> bytes{0};
   Meter meter;
-  RateMeter rate;
+  TransferRateMeter rate;
   CancelToken token;
   std::vector<TransferResult> results;
   Gate gate;
@@ -203,8 +235,8 @@ struct luciole::TransferService::State {
     action = request.action;
     total = request.sources.size();
     bytes.store(0);
-    // Other providers, administrator locations and link transfers have no measurable source size, so no
-    // scan runs and the byte totals stay unknown.
+    // Retries may revisit only failed children of a merged folder, links write no payload bytes, and
+    // unsupported schemes skip measurement.
     resetProgress(
         !retry && request.action != TransferAction::Link && std::ranges::all_of(request.sources, measurableSource)
     );
@@ -380,69 +412,139 @@ namespace {
     };
   }
 
-  // A move that stays on one device renames instead of streaming bytes.
-  bool renameOnlyMove(const luciole::TransferRequest& request) {
-    if (request.action != luciole::TransferAction::Move) {
-      return false;
+  void addBytes(std::uint64_t& total, std::uint64_t delta, bool& partial) {
+    if (delta > std::numeric_limits<std::uint64_t>::max() - total) {
+      total = std::numeric_limits<std::uint64_t>::max();
+      partial = true;
+    } else {
+      total += delta;
     }
-    const auto destination = request.destination.nativePath();
-    struct stat target{};
-    if (!destination || ::stat(destination->c_str(), &target) != 0) {
-      return false;
-    }
-    return std::ranges::all_of(request.sources, [&](const auto& source) {
-      const auto path = source.nativePath();
-      struct stat value{};
-      return path && ::lstat(path->c_str(), &value) == 0 && value.st_dev == target.st_dev;
-    });
   }
 
-  // Measures every source before the transfer runs so progress can be shown.
-  void measureSources(Meter& meter, const luciole::TransferRequest& request, const luciole::CancelToken& token) {
+  // Returns true when moving `source` to `destination` will stay on one mount and rename without streaming bytes.
+  bool sameMountRename(
+      const Source& source, const struct stat& destStat, int destFd, luciole::TransferAction action,
+      std::map<std::string, bool>& parentSameMount
+  ) {
+    if (action != luciole::TransferAction::Move || source.metadata.st_dev != destStat.st_dev) {
+      return false;
+    }
+    if (destFd < 0) {
+      return true;
+    }
+    // Cache by parent path rather than (st_dev, st_ino) because bind mounts share device and inode but differ in mount
+    // ID.
+    if (const auto found = parentSameMount.find(source.parentPath); found != parentSameMount.end()) {
+      return found->second;
+    }
+    bool same = true;
+    const luciole::Fd parentFd(::open(source.parentPath.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
+    if (parentFd.valid()) {
+      try {
+        same = luciole::sameMount(parentFd.get(), destFd);
+      } catch (const luciole::FileErrorException&) {
+        same = false;
+      }
+    }
+    parentSameMount.emplace(source.parentPath, same);
+    return same;
+  }
+
+  // Measures streamed sources after executor-side overlap classification so denominators match actual work.
+  // Charges the 5-second budget to network/provider scans and native classification probes without capping
+  // ordinary local directory walks.
+  void measureSources(
+      Meter& meter, std::span<const luciole::Location> sources, const luciole::CancelToken& token,
+      luciole::SourceEstimate initial = {}, bool regularFilesOnly = false
+  ) {
     if (!meter.estimating.load()) {
       return;
     }
-    if (renameOnlyMove(request)) {
+    if (sources.empty() && initial.bytes == 0 && initial.files == 0 && !initial.partial) {
       meter.estimating.store(false);
       return;
     }
-    luciole::SourceEstimate measured;
+    using Clock = std::chrono::steady_clock;
+    auto networkRemaining = std::chrono::microseconds(5000000);
+    auto nativeProbeRemaining = std::chrono::microseconds(250000);
+    const auto toBudgetMs = [](std::chrono::microseconds remaining) {
+      if (remaining <= std::chrono::microseconds(0)) {
+        return std::chrono::milliseconds(0);
+      }
+      return std::chrono::milliseconds((remaining.count() + 999) / 1000);
+    };
+    const auto chargeBudget = [&](std::chrono::microseconds spent, bool native) {
+      if (spent <= std::chrono::microseconds(0)) {
+        return;
+      }
+      if (networkRemaining > std::chrono::microseconds(0)) {
+        networkRemaining = spent >= networkRemaining ? std::chrono::microseconds(0) : networkRemaining - spent;
+      } else if (native) {
+        nativeProbeRemaining =
+            spent >= nativeProbeRemaining ? std::chrono::microseconds(0) : nativeProbeRemaining - spent;
+      }
+    };
+    luciole::SourceEstimate measured = initial;
     const auto publish = [&meter](const luciole::SourceEstimate& value) {
       meter.expectedBytes.store(value.bytes);
       meter.expectedFiles.store(value.files);
       meter.totalsPartial.store(value.partial);
     };
-    for (const auto& source : request.sources) {
+    if (measured.bytes > 0 || measured.files > 0) {
+      publish(measured);
+    }
+    for (const auto& source : sources) {
       if (token.cancelled()) {
         measured.partial = true;
         break;
       }
-      const auto finished = measured;
-      const auto one = luciole::estimateSource(source, token, [&publish, &finished](const auto& value) {
-        auto running = finished;
-        running.bytes += value.bytes;
-        running.files += value.files;
-        running.partial |= value.partial;
-        publish(running);
-      });
-      if (!one) {
-        // One source without a size makes every total unknown.
-        meter.expectedBytes.store(0);
-        meter.expectedFiles.store(0);
-        meter.totalsPartial.store(false);
-        meter.estimating.store(false);
-        return;
+      const bool native = source.isNative();
+      if (!native && networkRemaining <= std::chrono::microseconds(0)) {
+        // Only skip exhausted remote sources; later local sources still contribute exact totals.
+        measured.partial = true;
+        continue;
       }
-      measured.bytes += one->bytes;
-      measured.files += one->files;
-      measured.partial |= one->partial;
-      publish(*one);
+      if (native
+          && networkRemaining <= std::chrono::microseconds(0)
+          && nativeProbeRemaining <= std::chrono::microseconds(0)) {
+        measured.partial = true;
+        continue;
+      }
+      const auto budget = toBudgetMs(networkRemaining);
+      const auto startedAt = Clock::now();
+      const auto finished = measured;
+      const auto one = luciole::estimateSource(
+          source, token,
+          [&publish, &finished](const auto& value) {
+            auto running = finished;
+            addBytes(running.bytes, value.bytes, running.partial);
+            running.files += value.files;
+            running.partial |= value.partial;
+            publish(running);
+          },
+          {.networkBudget = budget, .regularFilesOnly = regularFilesOnly}
+      );
+      const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - startedAt);
+      if (!native || one.network) {
+        chargeBudget(elapsed, native);
+      } else {
+        // Charge native lstat/open/fstatfs probe time so slow kernel network mounts cannot spend the
+        // full budget repeatedly across individual files while fast local trees keep the full budget.
+        chargeBudget(one.probeDuration, true);
+      }
+      addBytes(measured.bytes, one.bytes, measured.partial);
+      measured.files += one.files;
+      measured.partial |= one.partial;
+      publish(measured);
     }
     meter.expectedBytes.store(measured.bytes);
     meter.expectedFiles.store(measured.files);
     meter.totalsPartial.store(measured.partial);
     meter.estimating.store(false);
-    meter.totalsKnown.store(true);
+    // Avoid advertising a bogus 0-byte / 0-file denominator if every network scan timed out empty.
+    if (!measured.partial || measured.bytes > 0 || measured.files > 0) {
+      meter.totalsKnown.store(true);
+    }
   }
   void noteCurrentName(Meter& meter, const std::string& name) {
     meter.currentName.store(std::make_shared<const std::string>(name));
@@ -553,12 +655,50 @@ namespace {
 
       guardCopiedMoves(work, sources, included, processed, binding->location);
 
+      std::set<std::size_t> predictedRenames;
+      if (meter.estimating.load()) {
+        luciole::SourceEstimate initial;
+        std::vector<luciole::Location> dirsToMeasure;
+        std::map<std::string, bool> parentSameMount;
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+          const auto& source = sources[i];
+          if (processed[source.index] || included[i]) {
+            continue;
+          }
+          if (sameMountRename(source, binding->metadata, destination.get(), request.action, parentSameMount)) {
+            predictedRenames.insert(source.index);
+            continue;
+          }
+          if (S_ISDIR(source.metadata.st_mode)) {
+            dirsToMeasure.push_back(source.location);
+          } else {
+            ++initial.files;
+            if (S_ISREG(source.metadata.st_mode) && source.metadata.st_size >= 0) {
+              addBytes(initial.bytes, static_cast<std::uint64_t>(source.metadata.st_size), initial.partial);
+            } else if (!S_ISLNK(source.metadata.st_mode)) {
+              initial.partial = true;
+            }
+          }
+        }
+        measureSources(meter, dirsToMeasure, work.token, initial);
+      }
+
       for (std::size_t i = 0; i < sources.size(); ++i) {
         auto& source = sources[i];
         if (processed[source.index]) {
           continue;
         }
         noteCurrent(meter, source.location);
+        // Only invalidate exact totals when a source that was excluded as a predicted same-mount rename
+        // falls back to copying (not when an already-measured cross-mount source gets its expected EXDEV).
+        work.onRenameFallback = predictedRenames.contains(source.index) ? std::function<void()>([&meter] {
+          if (meter.expectedBytes.load() > 0 || meter.expectedFiles.load() > 0) {
+            meter.totalsPartial.store(true);
+          } else {
+            meter.totalsKnown.store(false);
+          }
+        })
+                                                                        : std::function<void()>{};
         try {
           if (included[i]) {
             outcomes[source.index].outcome = TransferOutcome::Skipped;
@@ -573,12 +713,14 @@ namespace {
         } catch (const std::exception&) {
           outcomes[source.index].error = luciole::currentFileError();
         }
+        work.onRenameFallback = {};
         source.parent = luciole::Fd{};
         processed[source.index] = true;
         meter.completed.fetch_add(1);
       }
       meter.currentName.store(nullptr);
     } catch (const std::exception&) {
+      meter.estimating.store(false);
       const auto error = luciole::currentFileError();
       for (std::size_t i = 0; i < outcomes.size(); ++i) {
         if (!processed[i]) {
@@ -633,12 +775,10 @@ luciole::TransferProgress luciole::TransferService::progress() const {
   if (scanning || state.meter.totalsKnown.load()) {
     // A running scan publishes its totals as a growing lower bound the row can show.
     out.bytesTotal = state.meter.expectedBytes.load();
-    // Other provider jobs report no finished files, so they show no file counts.
-    if (scanning || state.meter.fileCounting.load()) {
-      out.filesTotal = state.meter.expectedFiles.load();
-      // A tree that grew after the scan can finish with more entries than were measured.
-      out.files = std::min(state.meter.filesDone.load(), *out.filesTotal);
-    }
+    out.filesTotal = state.meter.expectedFiles.load();
+    const auto done = state.meter.filesDone.load();
+    // Keep the real completed count when totals are partial lower bounds so the numerator never freezes.
+    out.files = (out.partial || scanning) ? done : std::min(done, *out.filesTotal);
     if (scanning) {
       out.partial = true;
     }
@@ -648,7 +788,9 @@ luciole::TransferProgress luciole::TransferService::progress() const {
   }
   // Only a running job has a rate and stops at completion.
   if (state.active) {
-    out.bytesPerSecond = state.rate.sample(out.bytes);
+    const auto reading = state.rate.sample(out.bytes);
+    out.bytesPerSecond = reading.live;
+    out.etaBytesPerSecond = reading.smoothed;
   }
   return out;
 }
@@ -1277,14 +1419,8 @@ bool luciole::TransferService::launch(TransferRequest request, bool retry) {
         }
         work.changedLinks = job->changedLinks;
         work.mergedItems = job->mergedItems;
-        // Measure the sources, so the running transfer shows a byte total, file count and remaining time.
-        measureSources(owner->meter, job->request, token);
         const bool remote = !job->request.destination.isNative()
             || std::ranges::any_of(job->request.sources, [](const auto& source) { return !source.isNative(); });
-        // Native copies and downloads from a phone or camera count their files as they arrive.
-        if (job->request.destination.isNative() && std::ranges::all_of(job->request.sources, measurableSource)) {
-          owner->meter.fileCounting.store(true);
-        }
         if (remote && !job->provider) {
           job->provider = std::make_unique<ProviderTransfer>(job->request);
         }
@@ -1295,10 +1431,15 @@ bool luciole::TransferService::launch(TransferRequest request, bool retry) {
                     const auto answer = owner->gate.ask(std::move(conflict), token, [owner] { State::notify(owner); });
                     return answer ? answer->choice : TransferConflictChoice::Cancel;
                   },
-                  &work, !retry && !administrator && keepsProviderHistory(job->request) && !operationHistory
+                  &work, !retry && !administrator && keepsProviderHistory(job->request) && !operationHistory,
+                  [owner, token](std::span<const Location> eligible) {
+                    measureSources(owner->meter, eligible, token, {}, true);
+                  }
               )
             : retry ? retryJob(*job, work, owner->meter)
                     : runFirst(*job, work, owner->meter);
+        owner->meter.estimating.store(false);
+        owner->meter.currentName.store(nullptr);
         job->changedLinks = std::move(work.changedLinks);
         job->mergedItems = work.mergedItems;
         std::shared_ptr<const MoveReceipt> receipt;
