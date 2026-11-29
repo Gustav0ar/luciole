@@ -13,12 +13,14 @@ namespace luciole {
     std::uint64_t bytes = 0;
     std::size_t files = 0;
     bool partial = false;
-    bool network = false; // True when network or provider I/O was used (charged to the shared network budget).
+    // True when network or remote provider I/O was used (charged to the shared network budget). Phones and cameras
+    // are never charged: their USB listing is slow but finite, so they always measure in full.
+    bool network = false;
     std::chrono::microseconds probeDuration{0}; // Time spent in native lstat/open/fstatfs classification probes.
   };
 
   struct SourceEstimateOptions {
-    // Wall-clock cap for recursive directory scans on network mounts and remote providers.
+    // Wall-clock cap for recursive directory scans on network mounts and remote providers, never phones or cameras.
     std::chrono::milliseconds networkBudget = std::chrono::seconds(5);
     // Count regular files only and mark links/special entries partial (matches ProviderTransfer file counting).
     bool regularFilesOnly = false;

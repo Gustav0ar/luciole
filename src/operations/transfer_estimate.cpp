@@ -1,27 +1,26 @@
 #include "operations/transfer_estimate.h"
 
+#include "fs/directory_entries.h"
+#include "fs/file_error.h"
+#include "fs/folder_totals.h"
+#include "fs/folder_totals_walk.h"
 #include "fs/gio_interop.h"
 #include "fs/native_listing.h"
 #include "fs/transfer_types.h"
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <chrono>
 #include <condition_variable>
-#include <dirent.h>
-#include <fcntl.h>
+#include <filesystem>
 #include <limits>
-#include <memory>
 #include <mutex>
-#include <set>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
-#include <sys/vfs.h>
 #include <system_error>
 #include <thread>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -33,36 +32,6 @@ namespace {
   constexpr std::size_t kMaxDepth = 128;
   constexpr const char* kProviderQueryAttrs = "standard::type,standard::is-symlink,standard::size";
   constexpr const char* kProviderEnumAttrs = "standard::name,standard::type,standard::is-symlink,standard::size";
-
-  struct CloseDir {
-    void operator()(DIR* value) const { ::closedir(value); }
-  };
-
-  // Owned POSIX descriptor supporting ownership handoff to fdopendir().
-  struct OwnedFd {
-    int fd = -1;
-    explicit OwnedFd(int value = -1) noexcept : fd(value) {}
-    ~OwnedFd() { reset(); }
-    OwnedFd(const OwnedFd&) = delete;
-    OwnedFd& operator=(const OwnedFd&) = delete;
-    OwnedFd(OwnedFd&& other) noexcept : fd(std::exchange(other.fd, -1)) {}
-    OwnedFd& operator=(OwnedFd&& other) noexcept {
-      if (this != &other) {
-        reset();
-        fd = std::exchange(other.fd, -1);
-      }
-      return *this;
-    }
-    int get() const noexcept { return fd; }
-    bool valid() const noexcept { return fd >= 0; }
-    int release() noexcept { return std::exchange(fd, -1); }
-    void reset() noexcept {
-      if (fd >= 0) {
-        ::close(fd);
-        fd = -1;
-      }
-    }
-  };
 
   // RAII wrapper for g_cancellable_connect so constructor unwinding cannot leave a dangling callback.
   class CancelConnection {
@@ -86,31 +55,33 @@ namespace {
     gulong m_handler = 0;
   };
 
-  // Cancels a scan-local GCancellable when either the parent job token cancels or the scan deadline expires.
-  // Interrupts blocking GIO calls cleanly without cancelling the transfer itself.
+  // Cancels a scan-local GCancellable when the parent job token cancels or the scan deadline expires, so blocking
+  // GIO calls stop cleanly without cancelling the transfer itself. Without a deadline it only follows the job.
   class ScanCancellation {
   public:
-    ScanCancellation(const luciole::CancelToken& parent, std::chrono::steady_clock::time_point deadline)
+    ScanCancellation(const luciole::CancelToken& parent, std::optional<std::chrono::steady_clock::time_point> deadline)
         : m_local(g_cancellable_new()),
           m_connection(
               luciole::gioCancellable(parent),
               G_CALLBACK(+[](GCancellable*, gpointer data) { g_cancellable_cancel(static_cast<GCancellable*>(data)); }),
               m_local.get()
-          ),
-          m_deadline(deadline) {
+          ) {
       if (parent.cancelled()) {
         g_cancellable_cancel(m_local.get());
         return;
       }
-      if (std::chrono::steady_clock::now() >= m_deadline) {
+      if (!deadline) {
+        return;
+      }
+      if (std::chrono::steady_clock::now() >= *deadline) {
         m_timedOut.store(true);
         g_cancellable_cancel(m_local.get());
         return;
       }
       try {
-        m_watchdog = std::thread([this] {
+        m_watchdog = std::thread([this, until = *deadline] {
           std::unique_lock lock(m_mutex);
-          if (!m_done.wait_until(lock, m_deadline, [this] { return m_finished; })) {
+          if (!m_done.wait_until(lock, until, [this] { return m_finished; })) {
             m_timedOut.store(true);
             g_cancellable_cancel(m_local.get());
           }
@@ -140,7 +111,6 @@ namespace {
     // m_connection is declared after m_local so it disconnects before m_local is unreferenced.
     luciole::GioPtr<GCancellable> m_local;
     CancelConnection m_connection;
-    std::chrono::steady_clock::time_point m_deadline;
     std::atomic<bool> m_timedOut{false};
     std::mutex m_mutex;
     std::condition_variable m_done;
@@ -164,11 +134,33 @@ namespace {
     }
   }
 
-  // Measures a native path inline with a single-mount fstatat walker.
-  // Local directories walk up to entry/depth bounds without a wall-clock cap; kernel network mounts
-  // additionally stop once the scan budget expires so large remote trees fall back to an honest lower bound.
+  // The folder walk only needs the entry's place and name.
+  luciole::DirectoryEntry rootEntry(const luciole::Location& location, const std::string& path) {
+    luciole::DirectoryEntry entry;
+    entry.place = luciole::EntryPlace(location);
+    entry.name = std::filesystem::path(path).filename().native();
+    return entry;
+  }
+
+  // What a snapshot of the shared folder walk adds to an estimate. A provider copy counts only regular files as
+  // done; a native copy also lands links, and neither ever moves a special node.
+  luciole::SourceEstimate fromWalk(const luciole::FolderTotalsSnapshot& walked, bool regularFilesOnly) {
+    luciole::SourceEstimate estimate{.bytes = walked.bytes};
+    if (regularFilesOnly) {
+      estimate.files = walked.files;
+      estimate.partial = walked.partial() || walked.links != 0 || walked.other != 0;
+    } else {
+      estimate.files = walked.files + walked.links + walked.other;
+      estimate.partial = walked.partial() || walked.other != 0;
+    }
+    return estimate;
+  }
+
+  // Measures a native path with the shared folder walk, within entry and depth bounds. Local folders walk without a
+  // wall-clock cap; kernel network mounts also stop once the scan budget expires, so a large remote tree falls back to
+  // an honest lower bound.
   luciole::SourceEstimate estimateNative(
-      const std::string& rootPath, const luciole::CancelToken& token,
+      const luciole::Location& source, const std::string& rootPath, const luciole::CancelToken& token,
       const std::function<void(const luciole::SourceEstimate&)>& publish, std::chrono::milliseconds budget,
       bool regularFilesOnly, bool forceNetworkWalk
   ) {
@@ -176,186 +168,76 @@ namespace {
     if (token.cancelled()) {
       return luciole::SourceEstimate{.partial = true};
     }
-
     const auto probeStart = Clock::now();
+    const auto probed = [&] {
+      return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - probeStart);
+    };
     struct stat entryStat{};
     if (::lstat(rootPath.c_str(), &entryStat) != 0) {
-      return luciole::SourceEstimate{
-          .partial = true,
-          .probeDuration = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - probeStart),
-      };
+      return luciole::SourceEstimate{.partial = true, .probeDuration = probed()};
     }
     if (!S_ISDIR(entryStat.st_mode)) {
       // Only regular files move payload bytes while a link is recreated and a special file is never opened.
       // Never follow symlinks or call statfs() for non-directories so a link into a dead mount cannot hang.
-      luciole::SourceEstimate estimate{
-          .probeDuration = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - probeStart),
-      };
-      if (regularFilesOnly) {
-        if (S_ISREG(entryStat.st_mode)) {
-          estimate.files = 1;
-          if (entryStat.st_size >= 0) {
-            estimate.bytes = static_cast<std::uint64_t>(entryStat.st_size);
-          } else {
-            estimate.partial = true;
-          }
+      luciole::SourceEstimate estimate{.probeDuration = probed()};
+      if (S_ISREG(entryStat.st_mode)) {
+        estimate.files = 1;
+        if (entryStat.st_size >= 0) {
+          estimate.bytes = static_cast<std::uint64_t>(entryStat.st_size);
         } else {
           estimate.partial = true;
         }
-      } else {
+      } else if (S_ISLNK(entryStat.st_mode) && !regularFilesOnly) {
         estimate.files = 1;
-        if (S_ISREG(entryStat.st_mode) && entryStat.st_size >= 0) {
-          estimate.bytes = static_cast<std::uint64_t>(entryStat.st_size);
-        }
-        // The copier rejects special nodes, so their count can never land.
-        estimate.partial = !S_ISREG(entryStat.st_mode) && !S_ISLNK(entryStat.st_mode);
+      } else {
+        // The copier rejects special nodes and a provider copy does not count links, so neither can land.
+        estimate.files = regularFilesOnly ? 0 : 1;
+        estimate.partial = true;
       }
       return estimate;
     }
-
-    OwnedFd rootFd(::open(rootPath.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-    if (!rootFd.valid()) {
-      return luciole::SourceEstimate{
-          .partial = true,
-          .probeDuration = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - probeStart),
-      };
+    const bool isNetwork = forceNetworkWalk || luciole::networkFilesystem(rootPath);
+    luciole::SourceEstimate estimate{.network = isNetwork, .probeDuration = probed()};
+    try {
+      const auto walked = luciole::walkFolderTotals(
+          {rootEntry(source, rootPath)}, token,
+          [&](const luciole::FolderTotalsSnapshot& snapshot) {
+            auto running = fromWalk(snapshot, regularFilesOnly);
+            running.network = isNetwork;
+            report(publish, running);
+          },
+          {.items = kNativeItems,
+           .depth = kMaxDepth,
+           .deadline =
+               isNetwork ? std::optional(probeStart + std::max(budget, std::chrono::milliseconds(0))) : std::nullopt,
+           .linkBytes = false}
+      );
+      const auto measured = fromWalk(walked, regularFilesOnly);
+      estimate.bytes = measured.bytes;
+      estimate.files = measured.files;
+      estimate.partial = measured.partial;
+    } catch (const luciole::FileErrorException&) {
+      // A changed or unreadable tree leaves an unknown remainder while the transfer still runs.
+      estimate.partial = true;
     }
-    struct stat rootStat{};
-    if (::fstat(rootFd.get(), &rootStat) != 0) {
-      return luciole::SourceEstimate{
-          .partial = true,
-          .probeDuration = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - probeStart),
-      };
-    }
-    struct statfs fs{};
-    const bool isNetwork =
-        forceNetworkWalk || ::fstatfs(rootFd.get(), &fs) != 0 || luciole::networkFilesystem(fs, rootStat.st_dev);
-    const auto now = Clock::now();
-    const auto deadline = probeStart + std::max(budget, std::chrono::milliseconds(0));
-
-    luciole::SourceEstimate estimate{
-        .network = isNetwork,
-        .probeDuration = std::chrono::duration_cast<std::chrono::microseconds>(now - probeStart),
-    };
-    report(publish, estimate);
-
-    std::size_t items = 0;
-    std::set<std::pair<dev_t, ino_t>> seenDirs{{rootStat.st_dev, rootStat.st_ino}};
-    const auto stopped = [&] -> bool {
-      if (token.cancelled()) {
-        estimate.partial = true;
-        return true;
-      }
-      if (items >= kNativeItems || (isNetwork && Clock::now() >= deadline)) {
-        estimate.partial = true;
-        return true;
-      }
-      return false;
-    };
-
-    const auto walk = [&](auto&& self, OwnedFd dirFd, std::size_t depth) -> void {
-      const std::unique_ptr<DIR, CloseDir> dir(::fdopendir(dirFd.get()));
-      if (!dir) {
-        estimate.partial = true;
-        return;
-      }
-      (void)dirFd.release();
-      std::vector<std::string> subdirs;
-      while (!stopped()) {
-        errno = 0;
-        const auto* entry = ::readdir(dir.get());
-        if (!entry) {
-          if (errno != 0) {
-            estimate.partial = true;
-          }
-          break;
-        }
-        const std::string_view name(entry->d_name);
-        if (name == "." || name == "..") {
-          continue;
-        }
-        ++items;
-        struct stat child{};
-        if (::fstatat(::dirfd(dir.get()), entry->d_name, &child, AT_SYMLINK_NOFOLLOW) != 0) {
-          estimate.partial = true;
-          continue;
-        }
-        if (S_ISDIR(child.st_mode)) {
-          // Stay within the root mount and avoid cycles, marking skipped subtrees partial since
-          // the native copier still traverses mounted descendants.
-          if (child.st_dev != rootStat.st_dev || seenDirs.contains({child.st_dev, child.st_ino})) {
-            estimate.partial = true;
-          } else if (depth >= kMaxDepth) {
-            estimate.partial = true;
-          } else {
-            subdirs.emplace_back(name);
-          }
-        } else if (regularFilesOnly) {
-          if (S_ISREG(child.st_mode)) {
-            ++estimate.files;
-            if (child.st_size < 0) {
-              estimate.partial = true;
-            } else {
-              addBytes(estimate.bytes, static_cast<std::uint64_t>(child.st_size), estimate.partial);
-            }
-          } else {
-            estimate.partial = true;
-          }
-        } else {
-          ++estimate.files;
-          if (S_ISREG(child.st_mode)) {
-            if (child.st_size < 0) {
-              estimate.partial = true;
-            } else {
-              addBytes(estimate.bytes, static_cast<std::uint64_t>(child.st_size), estimate.partial);
-            }
-          } else if (!S_ISLNK(child.st_mode)) {
-            estimate.partial = true;
-          }
-        }
-        if (items % 64 == 0) {
-          report(publish, estimate);
-        }
-      }
-      const int parentFd = ::dirfd(dir.get());
-      for (const auto& sub : subdirs) {
-        if (stopped()) {
-          break;
-        }
-        OwnedFd childFd(::openat(parentFd, sub.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-        if (!childFd.valid()) {
-          estimate.partial = true;
-          continue;
-        }
-        // Re-validate the opened descriptor so a mount or directory swap after fstatat() cannot escape the root mount.
-        struct stat subStat{};
-        if (::fstat(childFd.get(), &subStat) != 0
-            || subStat.st_dev != rootStat.st_dev
-            || !seenDirs.emplace(subStat.st_dev, subStat.st_ino).second) {
-          estimate.partial = true;
-          continue;
-        }
-        self(self, std::move(childFd), depth + 1);
-      }
-    };
-
-    walk(walk, std::move(rootFd), 0);
-    report(publish, estimate);
     return estimate;
   }
 
-  // Estimates a non-native GIO provider source (smb://, sftp://, dav://, mtp://, admin://).
-  // Uses a deadline-cancellable GCancellable from the root query onward and closes each enumerator
-  // before descending so remote handle limits stay low.
+  // Estimates a non-native GIO source (smb://, sftp://, dav://, mtp://, admin://) by listing it. A budget bounds
+  // remote providers; phones and cameras pass none, since their USB listing is slow but finite. Each enumerator
+  // closes before descending so remote handle limits stay low.
   luciole::SourceEstimate estimateProvider(
       const luciole::Location& source, const luciole::CancelToken& token,
-      const std::function<void(const luciole::SourceEstimate&)>& publish, std::chrono::milliseconds budget
+      const std::function<void(const luciole::SourceEstimate&)>& publish,
+      std::optional<std::chrono::milliseconds> budget
   ) {
     using Clock = std::chrono::steady_clock;
+    const bool network = budget.has_value();
     if (token.cancelled()) {
-      return luciole::SourceEstimate{.partial = true, .network = true};
+      return luciole::SourceEstimate{.partial = true, .network = network};
     }
-    const auto deadline = Clock::now() + std::max(budget, std::chrono::milliseconds(0));
+    const auto deadline =
+        budget ? std::optional(Clock::now() + std::max(*budget, std::chrono::milliseconds(0))) : std::nullopt;
     const ScanCancellation scan(token, deadline);
 
     GError* error = nullptr;
@@ -368,16 +250,16 @@ namespace {
       }
       // Unreadable, missing, timed-out or cancelled roots leave a partial lower bound so earlier
       // measured sources in the same selection remain intact.
-      return luciole::SourceEstimate{.partial = true, .network = true};
+      return luciole::SourceEstimate{.partial = true, .network = network};
     }
     const auto rootType = g_file_info_get_file_type(rootInfo.get());
     const bool rootLink = luciole::readIsSymlink(rootInfo.get());
     if (rootType != G_FILE_TYPE_DIRECTORY || rootLink) {
       if (rootLink || rootType != G_FILE_TYPE_REGULAR) {
         // Provider copies count only regular files as done, so links and special entries leave a partial total.
-        return luciole::SourceEstimate{.partial = true, .network = true};
+        return luciole::SourceEstimate{.partial = true, .network = network};
       }
-      luciole::SourceEstimate estimate{.files = 1, .network = true};
+      luciole::SourceEstimate estimate{.files = 1, .network = network};
       if (g_file_info_has_attribute(rootInfo.get(), G_FILE_ATTRIBUTE_STANDARD_SIZE)) {
         const auto size = g_file_info_get_size(rootInfo.get());
         if (size >= 0) {
@@ -391,7 +273,7 @@ namespace {
       return estimate;
     }
 
-    luciole::SourceEstimate estimate{.network = true};
+    luciole::SourceEstimate estimate{.network = network};
     std::size_t items = 0;
     report(publish, estimate);
 
@@ -400,7 +282,7 @@ namespace {
         estimate.partial = true;
         return true;
       }
-      if (items >= kProviderItems || Clock::now() >= deadline) {
+      if (items >= kProviderItems || (deadline && Clock::now() >= *deadline)) {
         estimate.partial = true;
         return true;
       }
@@ -488,7 +370,7 @@ namespace {
 luciole::SourceEstimate luciole::estimateGioSource(
     const Location& source, const CancelToken& token, const std::function<void(const SourceEstimate&)>& publish
 ) {
-  return estimateProvider(source, token, publish, std::chrono::seconds(5));
+  return estimateProvider(source, token, publish, std::nullopt);
 }
 
 bool luciole::measurableSource(const Location& source) {
@@ -499,15 +381,15 @@ luciole::SourceEstimate luciole::estimateSource(
     const Location& source, const CancelToken& token, const std::function<void(const SourceEstimate&)>& publish,
     SourceEstimateOptions options
 ) {
-  // Always route non-native URIs (including phones/cameras and GVfs FUSE mounts) through the cancellable GIO path.
-  if (!source.isNative()) {
-    return estimateProvider(source, token, publish, options.networkBudget);
-  }
-  const auto path = source.nativePath();
-  if (!path) {
-    return estimateProvider(source, token, publish, options.networkBudget);
+  // Non-native URIs (including phones/cameras and GVfs FUSE mounts) go through the cancellable GIO listing; only
+  // remote providers spend the time budget.
+  if (!source.isNative() || !source.nativePath()) {
+    return estimateProvider(
+        source, token, publish, transferDeviceSource(source) ? std::nullopt : std::optional(options.networkBudget)
+    );
   }
   return estimateNative(
-      *path, token, publish, options.networkBudget, options.regularFilesOnly, options.forceNetworkWalk
+      source, *source.nativePath(), token, publish, options.networkBudget, options.regularFilesOnly,
+      options.forceNetworkWalk
   );
 }

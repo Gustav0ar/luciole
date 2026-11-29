@@ -76,7 +76,7 @@ namespace {
       if (m_token.cancelled()) {
         return true;
       }
-      if (m_items >= m_limits.items) {
+      if (m_items >= m_limits.items || (m_limits.deadline && std::chrono::steady_clock::now() >= *m_limits.deadline)) {
         m_result.limited = true;
         return true;
       }
@@ -164,8 +164,9 @@ namespace {
         } else {
           ++m_result.other;
         }
-        // Special files have no meaningful content length and are never opened.
-        if (S_ISREG(value.st_mode) || S_ISLNK(value.st_mode)) {
+        // Special files have no meaningful content length and are never opened; link target lengths count only
+        // when the caller asks, since a transfer recreates a link without writing them.
+        if (S_ISREG(value.st_mode) || (S_ISLNK(value.st_mode) && m_limits.linkBytes)) {
           if (value.st_size < 0) {
             ++m_result.unavailable;
           } else if (

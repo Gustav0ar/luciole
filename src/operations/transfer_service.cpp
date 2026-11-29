@@ -6,6 +6,7 @@
 #include "fs/gio_interop.h"
 #include "fs/posix_fd.h"
 #include "fs/system_mounts.h"
+#include "fs/transfer_types.h"
 #include "operations/conflict_gate.h"
 #include "operations/copied_move_receipt.h"
 #include "operations/copy_receipt.h"
@@ -511,7 +512,9 @@ namespace {
         break;
       }
       const bool native = source.isNative();
-      if (!native && networkRemaining <= std::chrono::microseconds(0)) {
+      // Phones and cameras list without a time bound, so they neither spend nor wait on the network budget.
+      const bool device = !native && luciole::transferDeviceSource(source);
+      if (!native && !device && networkRemaining <= std::chrono::microseconds(0)) {
         // Only skip exhausted remote sources; later local sources still contribute exact totals.
         measured.partial = true;
         continue;
@@ -537,9 +540,9 @@ namespace {
           {.networkBudget = budget, .regularFilesOnly = regularFilesOnly}
       );
       const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - startedAt);
-      if (!native || one.network) {
+      if ((!native && !device) || one.network) {
         chargeBudget(elapsed, native);
-      } else {
+      } else if (native) {
         // Charge native lstat/open/fstatfs probe time so slow kernel network mounts cannot spend the
         // full budget repeatedly across individual files while fast local trees keep the full budget.
         chargeBudget(one.probeDuration, true);
