@@ -186,7 +186,7 @@ public:
   }
 
   void bind(const luciole::JobActivity& activity) {
-    const bool flushing = !activity.finished && activity.statusRight == "Writing to device…";
+    const bool flushing = !activity.finished && activity.writingToDevice;
     *m_paused = activity.paused;
     m_title->setText(activity.title);
 

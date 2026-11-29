@@ -402,6 +402,7 @@ namespace {
         activity.state = ActivityState::Working;
         activity.summary = "Writing to device…";
         activity.statusRight = "Writing to device…";
+        activity.writingToDevice = true;
         if (measured.bytes) {
           activity.detailLeft = sizeText(measured.bytes) + " transferred";
         }

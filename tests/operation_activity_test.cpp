@@ -425,7 +425,7 @@ namespace {
     TEST_CHECK(measured.bytesTotal == measured.bytes && measured.bytes > 0 && !measured.estimating);
     // The writeback phase has no measurable denominator: the row shows its flush summary and both the
     // row and Details omit progress/percentage, because a full bar would claim a write that has not landed yet.
-    TEST_CHECK(activity.summary == "Writing to device…" && activity.statusRight == "Writing to device…");
+    TEST_CHECK(activity.writingToDevice && activity.statusRight == "Writing to device…");
     TEST_CHECK(activity.info.contains("Transferred") && !activity.info.contains("Progress"));
     TEST_CHECK(!activity.progress && activity.progressText.empty());
     release.release();

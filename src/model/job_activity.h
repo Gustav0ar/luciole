@@ -21,6 +21,7 @@ namespace luciole {
     // (speed or phase), split telemetry row (bytes/files left, remaining time right), and active item name.
     std::string progressText, statusRight, detailLeft, detailRight, currentItem;
     bool progressPending = false; // Show an empty track while measuring source size.
+    bool writingToDevice = false; // Removable-media writeback, which the row tints apart from ordinary work.
     bool finished = false, canCancel = false, canRetry = false, canReview = false;
     // True while the job offers pause (native transfers), and while it is currently parked.
     bool canPause = false, paused = false;
