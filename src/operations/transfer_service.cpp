@@ -211,6 +211,9 @@ struct luciole::TransferService::State {
   Meter meter;
   TransferRateMeter rate;
   CancelToken token;
+  std::shared_ptr<transfer::PauseState> pause = std::make_shared<transfer::PauseState>();
+  // True while a native, non-link run offers pause; provider, link and replay paths have no park points.
+  bool pauseCapable = false;
   std::vector<TransferResult> results;
   Gate gate;
   std::uint64_t jobId = 0;
@@ -242,6 +245,11 @@ struct luciole::TransferService::State {
     );
     flush.store(TransferFlush::None);
     token = CancelToken{};
+    // Each run starts unpaused, whatever the previous run left behind.
+    pause = std::make_shared<transfer::PauseState>();
+    pauseCapable = request.action != TransferAction::Link
+        && request.destination.isNative()
+        && std::ranges::all_of(request.sources, [](const auto& source) { return source.isNative(); });
     receipt.reset();
     copyReceipt.reset();
     historyRetired = false;
@@ -452,10 +460,11 @@ namespace {
 
   // Measures streamed sources after executor-side overlap classification so denominators match actual work.
   // Charges the 5-second budget to network/provider scans and native classification probes without capping
-  // ordinary local directory walks.
+  // ordinary local directory walks. A paused job parks between sources and at each published snapshot.
   void measureSources(
       Meter& meter, std::span<const luciole::Location> sources, const luciole::CancelToken& token,
-      luciole::SourceEstimate initial = {}, bool regularFilesOnly = false
+      const std::shared_ptr<luciole::transfer::PauseState>& pause, luciole::SourceEstimate initial = {},
+      bool regularFilesOnly = false
   ) {
     if (!meter.estimating.load()) {
       return;
@@ -485,7 +494,9 @@ namespace {
       }
     };
     luciole::SourceEstimate measured = initial;
-    const auto publish = [&meter](const luciole::SourceEstimate& value) {
+    const auto publish = [&meter, &token, &pause](const luciole::SourceEstimate& value) {
+      // Park inside the scan too: the walker reports a snapshot every 64 items.
+      luciole::transfer::waitIfPaused(pause, token);
       meter.expectedBytes.store(value.bytes);
       meter.expectedFiles.store(value.files);
       meter.totalsPartial.store(value.partial);
@@ -494,6 +505,7 @@ namespace {
       publish(measured);
     }
     for (const auto& source : sources) {
+      luciole::transfer::waitIfPaused(pause, token);
       if (token.cancelled()) {
         measured.partial = true;
         break;
@@ -680,7 +692,7 @@ namespace {
             }
           }
         }
-        measureSources(meter, dirsToMeasure, work.token, initial);
+        measureSources(meter, dirsToMeasure, work.token, work.pause, initial);
       }
 
       for (std::size_t i = 0; i < sources.size(); ++i) {
@@ -802,9 +814,28 @@ void luciole::TransferService::cancel() {
   }
   shutdown();
 }
+bool luciole::TransferService::canPause() const {
+  // Provider, link and replay paths have no pause checkpoints; a flush runs to its end once started.
+  return m_state->active
+      && m_state->pauseCapable
+      && m_state->flush.load() == TransferFlush::None
+      && !m_state->gate.pending();
+}
+void luciole::TransferService::pause() {
+  if (canPause()) {
+    m_state->pause->paused.store(true);
+  }
+}
+void luciole::TransferService::resume() {
+  if (m_state->pause->paused.exchange(false)) {
+    luciole::transfer::wakePaused(m_state->pause);
+  }
+}
+bool luciole::TransferService::paused() const { return m_state->active && m_state->pause->paused.load(); }
 void luciole::TransferService::shutdown() {
   m_state->token.cancel();
   m_state->gate.wake();
+  luciole::transfer::wakePaused(m_state->pause);
 }
 std::optional<luciole::TransferConflict> luciole::TransferService::conflict() const { return m_state->gate.pending(); }
 bool luciole::TransferService::resolve(std::uint64_t id, TransferConflictChoice choice, bool applyToAll) {
@@ -819,6 +850,7 @@ bool luciole::TransferService::resolve(std::uint64_t id, TransferConflictChoice 
     }
     if (choice == TransferConflictChoice::Cancel) {
       token.cancel();
+      luciole::transfer::wakePaused(m_state->pause);
     }
     return true;
   });
@@ -1318,6 +1350,7 @@ bool luciole::TransferService::launch(TransferRequest request, bool retry) {
             conflictAsker(owner->gate, [owner] { State::notify(owner); }, token, allowMerge, policies)
         };
         work.writeback.ops = owner->writeback;
+        work.pause = owner->pause;
         work.writeback.phase = [owner](TransferFlush phase) {
           if (owner->flush.exchange(phase) != phase) {
             State::notify(owner);
@@ -1432,8 +1465,9 @@ bool luciole::TransferService::launch(TransferRequest request, bool retry) {
                     return answer ? answer->choice : TransferConflictChoice::Cancel;
                   },
                   &work, !retry && !administrator && keepsProviderHistory(job->request) && !operationHistory,
+                  // Provider transfers offer no pause, so their scan has nothing to park on.
                   [owner, token](std::span<const Location> eligible) {
-                    measureSources(owner->meter, eligible, token, {}, true);
+                    measureSources(owner->meter, eligible, token, nullptr, {}, true);
                   }
               )
             : retry ? retryJob(*job, work, owner->meter)
@@ -1555,6 +1589,7 @@ bool luciole::TransferService::replay(const std::shared_ptr<const MoveReceipt>& 
     return false;
   }
   m_state->active = true;
+  m_state->pauseCapable = false;
   m_state->action = TransferAction::Move;
   m_state->total = receipt->size();
   m_state->bytes.store(0);
@@ -1599,6 +1634,7 @@ bool luciole::TransferService::replayCopy(const std::shared_ptr<const CopyReceip
     return false;
   }
   m_state->active = true;
+  m_state->pauseCapable = false;
   m_state->action = receipt->action();
   m_state->total = receipt->size();
   m_state->bytes.store(0);

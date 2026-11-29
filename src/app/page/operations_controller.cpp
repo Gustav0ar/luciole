@@ -24,12 +24,11 @@ OperationsController::OperationsController(
     : m_page(page), m_hub(hub), m_route(std::move(route)) {}
 
 std::unique_ptr<Button> OperationsController::buildButton() {
-  return ui::button(
+  auto button = ui::button(
       {.out = &m_button,
        .glyph = "progress",
        .glyphSize = Style::baseGlyphSize,
        .variant = ButtonVariant::Ghost,
-       .tooltip = "File operations",
        // A file picker starts no file jobs; progress of browsing windows does not belong in it.
        .visible = !m_page.choosing(),
        .onClick = [this] {
@@ -40,6 +39,12 @@ std::unique_ptr<Button> OperationsController::buildButton() {
          }
        }}
   );
+  // A refreshing provider updates the shown tooltip in place; a static text that changes with every progress tick
+  // would restart the show delay and hide it again.
+  m_button->inputArea()->setTooltipProvider(
+      [this] -> TooltipContent { return m_tooltip; }, std::chrono::milliseconds(500)
+  );
+  return button;
 }
 
 void OperationsController::setButtonMode(luciole::OperationsButton mode) {
@@ -67,12 +72,13 @@ float OperationsController::popupHeight(std::size_t count) const {
   return std::min(limit, 160.0F + 116.0F * static_cast<float>(std::min(count, std::size_t{3})));
 }
 
-// A thin bar along the button's bottom edge, placed like the button's own badge: outside its layout.
+// A thin bar along the button's bottom edge, placed outside the button's layout.
 void OperationsController::showButtonProgress(std::optional<float> progress) {
   if (!m_buttonProgress) {
     m_buttonProgress = static_cast<ProgressBar*>(m_button->addChild(
         ui::progressBar({.styleRadius = Style::radiusSm, .visible = false, .participatesInLayout = false})
     ));
+    m_buttonProgress->setHitTestVisible(false);
   }
   m_buttonProgress->setVisible(progress.has_value());
   if (!progress) {
@@ -88,6 +94,41 @@ void OperationsController::showButtonProgress(std::optional<float> progress) {
   m_buttonProgress->setSize(std::max(0.0F, m_button->width() - 2 * inset), kHeight);
   m_buttonProgress->setPosition(inset, std::max(0.0F, m_button->height() - kHeight - inset));
   m_buttonProgress->setProgress(*progress);
+}
+
+// Running work spins in place of the glyph, outside the button's layout, in the glyph's own color.
+void OperationsController::showButtonSpinner(bool spinning) {
+  if (!m_buttonSpinner) {
+    m_buttonSpinner = static_cast<Spinner*>(m_button->addChild(
+        ui::spinner(
+            {.color = Button::defaultPalette(ButtonVariant::Ghost).normal.label, .spinnerSize = Style::baseGlyphSize}
+        )
+    ));
+    m_buttonSpinner->setParticipatesInLayout(false);
+    // The pointer reaches the button's input area, and its tooltip, through the spinner.
+    m_buttonSpinner->setHitTestVisible(false);
+    m_buttonSpinner->setVisible(false);
+  }
+  auto* glyph = m_button->glyph();
+  // A button that just appeared has no size until the next layout; place the spinner on the frame after it.
+  if (spinning && glyph->width() <= 0.0F) {
+    markDirty();
+    spinning = false;
+  }
+  glyph->setVisible(!spinning);
+  m_buttonSpinner->setVisible(spinning);
+  if (!spinning) {
+    m_buttonSpinner->stop();
+    return;
+  }
+  m_buttonSpinner->setSize(Style::baseGlyphSize, Style::baseGlyphSize);
+  m_buttonSpinner->setPosition(
+      glyph->x() + (glyph->width() - Style::baseGlyphSize) * 0.5F,
+      glyph->y() + (glyph->height() - Style::baseGlyphSize) * 0.5F
+  );
+  if (!m_buttonSpinner->spinning()) {
+    m_buttonSpinner->start();
+  }
 }
 
 void OperationsController::onFrame() {
@@ -108,13 +149,11 @@ void OperationsController::onFrame() {
   });
   const bool failed = std::ranges::any_of(activities, [](const auto& item) { return item.failed(); });
   m_button->setGlyph(active ? "progress" : failed ? "alert-circle" : "progress-check");
-  m_button->setBadge(active ? std::to_string(active) : "");
+  showButtonSpinner(progressing);
   const auto running = std::ranges::find_if(activities, [](const auto& item) { return !item.finished; });
-  m_button->setTooltip(
-      active == 1  ? std::format("{} · {}", running->title, running->summary)
-          : active ? std::format("File operations · {} active", active)
-                   : "File operations"
-  );
+  m_tooltip = active == 1 ? std::format("{} · {}", running->title, running->summary)
+      : active            ? std::format("File operations · {} active", active)
+                          : "File operations";
   // A file picker never shows the button.
   if (!m_page.choosing()) {
     const bool shown = m_buttonMode == luciole::OperationsButton::Always
@@ -182,7 +221,7 @@ void OperationsController::open() {
               {.out = &clear,
                .text = "Clear Finished",
                .controlHeight = Style::controlHeightSm,
-               .variant = ButtonVariant::Ghost,
+               .variant = ButtonVariant::Default,
                .onClick = [this] { m_hub.clearFinishedActivities(); }}
           )
       )
@@ -229,6 +268,12 @@ void OperationsController::closed() {
 void OperationsController::act(std::uint64_t id, ActivityAction action) {
   if (action == ActivityAction::Cancel) {
     (void)m_hub.cancelActivity(id);
+    markDirty();
+  } else if (action == ActivityAction::Pause) {
+    (void)m_hub.pauseActivity(id);
+    markDirty();
+  } else if (action == ActivityAction::Resume) {
+    (void)m_hub.resumeActivity(id);
     markDirty();
   } else if (action == ActivityAction::Details) {
     m_pendingDetails = id;
@@ -307,7 +352,8 @@ void OperationsController::details(std::uint64_t id) {
           {.justify = FlexJustify::End, .gap = Style::spaceSm},
           ui::button(
               {.text = "Back",
-               .variant = ButtonVariant::Ghost,
+               .controlHeight = Style::controlHeightSm,
+               .variant = ButtonVariant::Default,
                .onClick =
                    [this] {
                      m_reopen = true;
@@ -316,8 +362,9 @@ void OperationsController::details(std::uint64_t id) {
           ),
           ui::button(
               {.text = "Copy Report",
+               .controlHeight = Style::controlHeightSm,
                .enabled = m_page.clipboard().available(),
-               .variant = ButtonVariant::Ghost,
+               .variant = ButtonVariant::Default,
                .onClick = [this, id] {
                  const auto text = m_displayedReport ? m_displayedReport : m_hub.activityReport(id);
                  if (text) {

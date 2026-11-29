@@ -234,13 +234,13 @@ BatchRenameDialog::BatchRenameDialog(
           ui::button(
               {.out = &m_report,
                .text = "Copy Report",
-               .variant = ButtonVariant::Ghost,
+               .variant = ButtonVariant::Default,
                .visible = false,
                .participatesInLayout = false,
                .onClick = std::move(copyReport)}
           ),
           ui::button(
-              {.out = &m_cancel, .text = "Cancel", .variant = ButtonVariant::Ghost, .onClick = std::move(cancel)}
+              {.out = &m_cancel, .text = "Cancel", .variant = ButtonVariant::Default, .onClick = std::move(cancel)}
           ),
           ui::button(
               {.out = &m_apply,

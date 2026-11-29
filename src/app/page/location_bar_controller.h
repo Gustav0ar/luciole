@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -49,7 +50,7 @@ public:
   bool hasLocationInput() const { return m_location != nullptr; }
   bool hasFilterInput() const { return m_filterInput != nullptr; }
   // Shown breadcrumbs, for drops and middle clicks.
-  const std::vector<std::pair<luciole::Location, Button*>>& breadcrumbs() const { return m_dropBreadcrumbs; }
+  std::span<const std::pair<luciole::Location, Button*>> breadcrumbs() const;
   // True while the breadcrumbs are shown and contain the scene point.
   bool breadcrumbsContain(float x, float y) const;
 
@@ -108,6 +109,8 @@ private:
     float x, y;
   };
 
+  void setLocationText(const std::optional<luciole::Location>& location);
+  void syncLocationVisibility();
   void syncAdministrator();
   Button* m_adminButton = nullptr;
 
@@ -153,6 +156,10 @@ private:
   luciole::PathCompletion m_pathCompletion;
   luciole::PathSuggestions m_completionItems;
   std::string m_completionText;
+  // Last value seen by requestCompletions(), to tell typing from deleting.
+  std::string m_typedText;
+  // Full field value while an inline completion suffix is shown.
+  std::string m_inlineText;
   std::uint64_t m_completionContext = 0;
   std::optional<std::size_t> m_completionIndex;
   bool m_completionDirty = false;

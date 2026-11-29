@@ -249,9 +249,10 @@ void SidebarController::removeDrive(const std::string& key) {
       ),
       ui::row(
           {.justify = FlexJustify::End, .gap = Style::spaceSm},
-          ui::button({.out = &cancel, .text = "Cancel", .variant = ButtonVariant::Ghost, .onClick = dismiss}),
+          ui::button({.out = &cancel, .text = "Cancel", .variant = ButtonVariant::Default, .onClick = dismiss}),
           ui::button(
               {.text = std::string(luciole::driveRemovalLabel(drive->removal)),
+               .variant = ButtonVariant::Primary,
                .onClick = [this, selected = *drive, closed] {
                  if (std::exchange(*closed, true)) {
                    return;

@@ -140,7 +140,7 @@ ArchiveDialog::ArchiveDialog(
   addChild(
       ui::row(
           {.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = Style::spaceSm},
-          ui::button({.text = "Cancel", .variant = ButtonVariant::Ghost, .onClick = std::move(cancel)}),
+          ui::button({.text = "Cancel", .variant = ButtonVariant::Default, .onClick = std::move(cancel)}),
           ui::button({.text = compress ? "Compress" : "Extract", .variant = ButtonVariant::Primary, .onClick = [this] {
                         this->submit();
                       }})
@@ -216,7 +216,7 @@ ArchivePasswordDialog::ArchivePasswordDialog(
   addChild(
       ui::row(
           {.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = Style::spaceSm},
-          ui::button({.text = "Cancel", .variant = ButtonVariant::Ghost, .onClick = std::move(cancel)}),
+          ui::button({.text = "Cancel", .variant = ButtonVariant::Default, .onClick = std::move(cancel)}),
           ui::button({.text = "Unlock", .variant = ButtonVariant::Primary, .onClick = [this] { this->submit(); }})
       )
   );

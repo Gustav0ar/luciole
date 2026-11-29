@@ -30,7 +30,7 @@ FolderTotalsView::FolderTotalsView(
               {.out = &m_stop,
                .text = "Stop",
                .controlHeight = Style::controlHeightSm,
-               .variant = ButtonVariant::Ghost,
+               .variant = ButtonVariant::Default,
                .tooltip = "Stop calculating folder contents",
                .onClick = [this, requestSync] {
                  m_service.cancel();

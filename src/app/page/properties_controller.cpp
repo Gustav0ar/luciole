@@ -48,6 +48,31 @@ namespace {
     return std::max(1.0F, dialogWidth - Style::spaceMd * 4 - Style::scrollbarWidth - Style::scrollbarGap);
   }
 
+  class PropertiesBody final : public Flex {
+  public:
+    PropertiesBody(std::unique_ptr<ScrollView> editor, std::unique_ptr<PermissionResultsView> results)
+        : m_editor(editor.get()), m_results(results.get()) {
+      setDirection(FlexDirection::Vertical);
+      setAlign(FlexAlign::Stretch);
+      setFlexGrow(1.0F);
+      addChild(std::move(editor));
+      addChild(std::move(results));
+    }
+
+  private:
+    LayoutSize doMeasure(Renderer& renderer, const LayoutConstraints& constraints) override {
+      // A virtual list has no natural height. Keep the editor's height when showing its results;
+      // the dialog's window cap and ordinary flex arrangement still bound the actual viewport.
+      if (m_results->visible() && !constraints.hasExactHeight()) {
+        return m_editor->measure(renderer, constraints);
+      }
+      return Flex::doMeasure(renderer, constraints);
+    }
+
+    ScrollView* m_editor;
+    PermissionResultsView* m_results;
+  };
+
   // Names the targets above the tabs, so every tab shows what it applies to; `out` receives the icon.
   std::unique_ptr<Flex> identityRow(
       const std::vector<luciole::DirectoryEntry>& targets, luciole::FileIconCache& icons, float width,
@@ -103,7 +128,7 @@ namespace {
              .participatesInLayout = onChangeIcon != nullptr},
             ui::button({
                 .text = "Change Icon…",
-                .variant = ButtonVariant::Ghost,
+                .variant = ButtonVariant::Default,
                 .onClick = [onChangeIcon] {
                   if (onChangeIcon) {
                     onChangeIcon();
@@ -565,8 +590,7 @@ PropertiesController::Body PropertiesController::buildBody(
   }
   std::unique_ptr<Node> propertiesBody;
   if (resultView) {
-    propertiesBody =
-        ui::column({.align = FlexAlign::Stretch, .flexGrow = 1.0F}, std::move(body), std::move(resultView));
+    propertiesBody = std::make_unique<PropertiesBody>(std::move(body), std::move(resultView));
   } else {
     propertiesBody = std::move(body);
   }
@@ -697,7 +721,7 @@ void PropertiesController::show(
             ui::button(
                 {.out = &detailsButton,
                  .text = "Details…",
-                 .variant = ButtonVariant::Ghost,
+                 .variant = ButtonVariant::Default,
                  .visible = false,
                  .participatesInLayout = false,
                  .onClick = [this] { showDetails(!m_detailsShown); }}
@@ -706,7 +730,7 @@ void PropertiesController::show(
                 {.out = &reportButton,
                  .text = "Copy Report",
                  .enabled = false,
-                 .variant = ButtonVariant::Ghost,
+                 .variant = ButtonVariant::Default,
                  .visible = false,
                  .participatesInLayout = false,
                  .onClick =
@@ -727,7 +751,7 @@ void PropertiesController::show(
             ui::button(
                 {.out = &cancelButton,
                  .text = "Cancel",
-                 .variant = ButtonVariant::Ghost,
+                 .variant = ButtonVariant::Default,
                  .visible = false,
                  .participatesInLayout = false,
                  .onClick =
@@ -738,7 +762,7 @@ void PropertiesController::show(
                      }}
             ),
             ui::button(
-                {.text = "Close", .variant = ButtonVariant::Ghost, .onClick = [this] { m_page.dismissPopup(); }}
+                {.text = "Close", .variant = ButtonVariant::Default, .onClick = [this] { m_page.dismissPopup(); }}
             ),
             ui::button(
                 {.out = &save,

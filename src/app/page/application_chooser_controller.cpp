@@ -102,7 +102,7 @@ void ApplicationChooserController::show(const std::vector<luciole::DirectoryEntr
       ui::button(
           {.out = &other,
            .text = "Show Other Applications",
-           .variant = ButtonVariant::Ghost,
+           .variant = ButtonVariant::Default,
            .onClick =
                [this, session] {
                  if (current(session) && !session->submitting) {

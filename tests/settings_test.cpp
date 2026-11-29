@@ -125,6 +125,22 @@ namespace {
     fixture.write("config.toml", "[browser]\nswitch_to_new_tab = true\n");
     TEST_CHECK(restored.reload() && restored.settings().browser.switchToNewTab);
   }
+  void testAlwaysShowFullPathPreference() {
+    Fixture fixture;
+    luciole::ConfigService service(fixture.paths());
+    TEST_CHECK(service.reload() && !service.settings().browser.alwaysShowFullPath);
+    fixture.write("config.toml", "[browser]\nalways_show_full_path = true\n");
+    TEST_CHECK(service.reload() && service.settings().browser.alwaysShowFullPath);
+    const std::array off{luciole::OverrideEdit{luciole::BrowserPreference::AlwaysShowFullPath, false}};
+    TEST_CHECK(service.saveOverrides(off) == luciole::AtomicWriteState::Durable);
+    luciole::ConfigService restored(fixture.paths());
+    TEST_CHECK(restored.reload() && !restored.settings().browser.alwaysShowFullPath);
+    const std::array reset{luciole::OverrideEdit{luciole::BrowserPreference::AlwaysShowFullPath, std::nullopt}};
+    TEST_CHECK(restored.saveOverrides(reset) == luciole::AtomicWriteState::Durable);
+    TEST_CHECK(restored.reload() && restored.settings().browser.alwaysShowFullPath);
+    fixture.write("config.toml", "[browser]\nalways_show_full_path = 'true'\n");
+    TEST_CHECK(!restored.reload() && restored.settings().browser.alwaysShowFullPath);
+  }
   void testSingleClickLocationEditPreference() {
     Fixture fixture;
     luciole::ConfigService service(fixture.paths());
@@ -1860,6 +1876,7 @@ int main() {
     testDropAction();
     testBackupPreference();
     testNewTabPreference();
+    testAlwaysShowFullPathPreference();
     testSingleClickLocationEditPreference();
     testDeletionConfirmationPreference();
     testDriveRemovalConfirmationPreference();

@@ -765,12 +765,12 @@ void TransferController::syncConflict() {
           {.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = Style::spaceSm},
           ui::button(
               {.text = "Cancel",
-               .variant = ButtonVariant::Ghost,
+               .variant = ButtonVariant::Default,
                .onClick = [choose] { choose(luciole::TransferConflictChoice::Cancel); }}
           ),
           ui::button(
               {.text = "Skip",
-               .variant = ButtonVariant::Ghost,
+               .variant = ButtonVariant::Default,
                .onClick = [choose] { choose(luciole::TransferConflictChoice::Skip); }}
           ),
           ui::button(
@@ -781,7 +781,7 @@ void TransferController::syncConflict() {
           ),
           ui::button(
               {.text = "Merge",
-               .variant = ButtonVariant::Ghost,
+               .variant = ButtonVariant::Default,
                .visible = !archive && !restore && conflict->canMerge,
                .participatesInLayout = !archive && !restore && conflict->canMerge,
                .onClick = [choose] { choose(luciole::TransferConflictChoice::Merge); }}

@@ -1,6 +1,5 @@
 #include "browser/path_completion.h"
 
-#include "fs/background_job.h"
 #include "fs/file_query.h"
 #include "fs/gio_ptr.h"
 
@@ -66,43 +65,40 @@ void luciole::PathCompletion::enumerate(
 ) {
   cancel();
   const CancelToken token = m_state->token;
-  runJob<PathSuggestions>(
-      token,
-      [token, parent, prefix = std::move(prefix), showHidden] {
+  auto result = std::make_shared<PathSuggestions>();
+  queryChildren(
+      parent, token,
+      [parent, prefix = std::move(prefix), showHidden, result](const ChildInfo& child) {
         constexpr std::size_t limit = 256;
-        PathSuggestions result;
-        const auto error = enumerateChildren(parent, token, [&](const ChildInfo& child) {
-          if (child.type != FileType::Directory
-              || (!showHidden && child.hidden)
-              || !std::string_view(child.name).starts_with(prefix)) {
-            return true;
-          }
-          if (result.items.size() == limit) {
-            result.truncated = true;
-            return false;
-          }
-          auto location = parent.child(child.name);
-          auto text = locationEditText(location);
-          if (!text.ends_with('/')) {
-            text += '/';
-          }
-          result.items.push_back(
-              {std::move(location), child.displayName.empty() ? child.name : child.displayName, std::move(text)}
-          );
+        if (child.type != FileType::Directory
+            || (!showHidden && child.hidden)
+            || !std::string_view(child.name).starts_with(prefix)) {
           return true;
-        });
-        if (error) {
-          result.error = error->message;
         }
-        std::ranges::sort(result.items, [](const auto& a, const auto& b) {
-          return g_utf8_collate(a.label.c_str(), b.label.c_str()) < 0;
-        });
-        return result;
+        if (result->items.size() == limit) {
+          result->truncated = true;
+          return false;
+        }
+        auto location = parent.child(child.name);
+        // A remote get_path() can synchronously consult GVfs. Keep provider suggestions as URIs.
+        auto text = location.isNative() ? locationEditText(location) : location.uri();
+        if (!text.ends_with('/')) {
+          text += '/';
+        }
+        result->items.push_back(
+            {std::move(location), child.displayName.empty() ? child.name : child.displayName, std::move(text)}
+        );
+        return true;
       },
-      [state = m_state, revision = m_state->revision,
-       completed = std::move(completed)](JobResult<PathSuggestions> result) mutable {
+      [state = m_state, revision = m_state->revision, result, completed = std::move(completed)](auto error) mutable {
         if (state->active && state->revision == revision) {
-          completed(result ? std::move(*result) : PathSuggestions{.items = {}, .error = result.error().message});
+          if (error) {
+            result->error = error->message;
+          }
+          std::ranges::sort(result->items, [](const auto& a, const auto& b) {
+            return g_utf8_collate(a.label.c_str(), b.label.c_str()) < 0;
+          });
+          completed(std::move(*result));
         }
       }
   );

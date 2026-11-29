@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <memory>
 #include <utility>
 
 namespace {
@@ -39,8 +40,12 @@ public:
           {.out = out,
            .text = text,
            .controlHeight = Style::controlHeightSm,
-           .variant = ButtonVariant::Ghost,
-           .onClick = [action, id, choice] { action(id, choice); }}
+           // Cancel stops work, so it stands apart from the row's other actions.
+           .variant = choice == ActivityAction::Cancel ? ButtonVariant::Destructive : ButtonVariant::Default,
+           // One button carries both directions; it sends Resume while the job is parked.
+           .onClick = [action, id, choice, paused = m_paused] {
+             action(id, choice == ActivityAction::Pause && *paused ? ActivityAction::Resume : choice);
+           }}
       );
     };
 
@@ -174,15 +179,15 @@ public:
                  .configure = literal}
             ),
             button(&m_footerDetails, "Details", ActivityAction::Details),
-            button(&m_review, "Review", ActivityAction::Review), button(&m_cancel, "Cancel", ActivityAction::Cancel)
+            button(&m_review, "Review", ActivityAction::Review), button(&m_pause, "Pause", ActivityAction::Pause),
+            button(&m_cancel, "Cancel", ActivityAction::Cancel)
         )
     );
-
-    addChild(ui::separator({}));
   }
 
   void bind(const luciole::JobActivity& activity) {
     const bool flushing = !activity.finished && activity.statusRight == "Writing to device…";
+    *m_paused = activity.paused;
     m_title->setText(activity.title);
 
     m_glyph->setGlyph(
@@ -190,6 +195,7 @@ public:
             : activity.state == luciole::ActivityState::Cancelled ? "x"
             : activity.finished                                   ? "check"
             : activity.state == luciole::ActivityState::Waiting   ? "clock"
+            : activity.state == luciole::ActivityState::Paused    ? "media-pause"
                                                                   : "progress"
     );
     m_glyph->setColor(colorSpecFromRole(
@@ -248,6 +254,8 @@ public:
     setShown(*m_footerRow, hasFooter);
     setShown(*m_footerDetails, hasFooter);
     setShown(*m_review, hasFooter && activity.canReview);
+    setShown(*m_pause, hasFooter && (activity.canPause || activity.paused));
+    m_pause->setText(activity.paused ? "Resume" : "Pause");
     setShown(*m_cancel, hasFooter && activity.canCancel);
     if (hasFooter) {
       m_current->setText(activity.currentItem.empty() ? std::string() : "Now: " + activity.currentItem);
@@ -260,10 +268,11 @@ public:
     if (focused == nullptr) {
       return std::nullopt;
     }
-    const std::array<std::pair<const Button*, ActivityAction>, 5> pairs{{
+    const std::array<std::pair<const Button*, ActivityAction>, 6> pairs{{
         {m_details, ActivityAction::Details},
         {m_footerDetails, ActivityAction::Details},
         {m_review, ActivityAction::Review},
+        {m_pause, ActivityAction::Pause},
         {m_cancel, ActivityAction::Cancel},
         {m_retry, ActivityAction::Retry},
     }};
@@ -285,6 +294,7 @@ public:
       return firstVisibleAction();
     }
     Button* target = action == ActivityAction::Review ? m_review
+        : action == ActivityAction::Pause             ? m_pause
         : action == ActivityAction::Cancel            ? m_cancel
                                                       : m_retry;
     if (effectivelyVisible(target, this)) {
@@ -294,7 +304,7 @@ public:
   }
 
   InputArea* firstVisibleAction() const {
-    for (Button* candidate : {m_details, m_footerDetails, m_review, m_cancel, m_retry}) {
+    for (Button* candidate : {m_details, m_footerDetails, m_review, m_pause, m_cancel, m_retry}) {
       if (effectivelyVisible(candidate, this)) {
         return candidate->inputArea();
       }
@@ -324,7 +334,10 @@ private:
   ProgressBar* m_progress = nullptr;
   Label *m_percent = nullptr, *m_detailLeft = nullptr, *m_detailRight = nullptr;
   Label *m_summary = nullptr, *m_current = nullptr;
-  Button *m_details = nullptr, *m_footerDetails = nullptr, *m_cancel = nullptr, *m_review = nullptr, *m_retry = nullptr;
+  Button *m_details = nullptr, *m_footerDetails = nullptr, *m_pause = nullptr, *m_cancel = nullptr, *m_review = nullptr,
+         *m_retry = nullptr;
+  // Read by the shared pause button at click time, without capturing the row.
+  std::shared_ptr<bool> m_paused = std::make_shared<bool>(false);
 };
 
 OperationsView::OperationsView(Action action) : m_action(std::move(action)) {
@@ -366,6 +379,10 @@ void OperationsView::syncRows() {
       (void)m_scroll->content()->removeChild(m_scroll->content()->children().back().get());
     }
     for (const auto& activity : m_activities) {
+      // Separators sit between rows only; the popover footer draws its own edge below the last one.
+      if (!m_rows.empty()) {
+        m_scroll->content()->addChild(ui::separator({}));
+      }
       auto row = std::make_unique<Row>(activity.id, m_action);
       m_rows.push_back(row.get());
       m_scroll->content()->addChild(std::move(row));

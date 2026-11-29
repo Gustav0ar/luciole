@@ -357,6 +357,7 @@ namespace {
       ),
       describe(P::TypingMode, "typing_mode", [](S& s) -> auto& { return s.typingMode; }, {kTypingModes}),
       describe(P::DropAction, "drop_action", [](S& s) -> auto& { return s.dropAction; }, {kDropActions}),
+      describe(P::AlwaysShowFullPath, "always_show_full_path", [](S& s) -> auto& { return s.alwaysShowFullPath; }),
       describe(
           P::SingleClickLocationEdit, "single_click_location_edit",
           [](S& s) -> auto& { return s.singleClickLocationEdit; }

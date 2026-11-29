@@ -79,7 +79,7 @@ LinkDialog::LinkDialog(
       ui::row(
           {.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = Style::spaceSm},
           ui::button(
-              {.out = &m_cancel, .text = "Cancel", .variant = ButtonVariant::Ghost, .onClick = std::move(cancel)}
+              {.out = &m_cancel, .text = "Cancel", .variant = ButtonVariant::Default, .onClick = std::move(cancel)}
           ),
           ui::button({.out = &m_create, .text = "Create", .variant = ButtonVariant::Primary, .onClick = [this] {
                         this->submit();

@@ -57,10 +57,10 @@ MountDialog::MountDialog(
   addChild(std::move(scroll));
   addChild(ui::label({.out = &m_error, .color = colorSpecFromRole(ColorRole::Error), .maxLines = 2}));
   auto footer = ui::row({.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = Style::spaceSm});
-  footer->addChild(ui::button({.text = "Cancel", .variant = ButtonVariant::Ghost, .onClick = std::move(cancel)}));
+  footer->addChild(ui::button({.text = "Cancel", .variant = ButtonVariant::Default, .onClick = std::move(cancel)}));
   if (prompt.password) {
     if (prompt.flags & G_ASK_PASSWORD_ANONYMOUS_SUPPORTED) {
-      footer->addChild(ui::button({.text = "Guest", .variant = ButtonVariant::Ghost, .onClick = [this] {
+      footer->addChild(ui::button({.text = "Guest", .variant = ButtonVariant::Default, .onClick = [this] {
                                      this->submit(true);
                                    }}));
     }

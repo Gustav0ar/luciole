@@ -286,7 +286,7 @@ namespace {
   }
 } // namespace
 
-void applyTransferMeters(const luciole::TransferProgress& measured, luciole::JobActivity& activity) {
+void applyTransferMeters(const luciole::TransferProgress& measured, luciole::JobActivity& activity, bool paused) {
   activity.progress.reset();
   activity.progressText.clear();
   activity.progressPending = measured.estimating;
@@ -301,7 +301,7 @@ void applyTransferMeters(const luciole::TransferProgress& measured, luciole::Job
     activity.progressText = "…";
   }
   if (measured.estimating) {
-    activity.statusRight = "Measuring size…";
+    activity.statusRight = paused ? "Paused" : "Measuring size…";
     std::string found;
     if (measured.bytesTotal && *measured.bytesTotal) {
       found = sizeText(*measured.bytesTotal) + "+ found";
@@ -316,7 +316,10 @@ void applyTransferMeters(const luciole::TransferProgress& measured, luciole::Job
     }
     activity.detailLeft = std::move(found);
   } else {
-    if (measured.bytesPerSecond && *measured.bytesPerSecond) {
+    // A paused job has no speed or time left, so "Paused" takes the speed's place.
+    if (paused) {
+      activity.statusRight = "Paused";
+    } else if (measured.bytesPerSecond && *measured.bytesPerSecond) {
       activity.statusRight = sizeText(*measured.bytesPerSecond) + "/s";
     }
     std::string left = compactBytesText(measured);
@@ -326,7 +329,7 @@ void applyTransferMeters(const luciole::TransferProgress& measured, luciole::Job
       left += std::format(" · {} of {} items", measured.completed, measured.total);
     }
     activity.detailLeft = std::move(left);
-    if (const auto eta = remainingText(measured); !eta.empty()) {
+    if (const auto eta = paused ? std::string() : remainingText(measured); !eta.empty()) {
       activity.detailRight = eta + " left";
     }
   }
@@ -393,7 +396,8 @@ namespace {
     if (job.running()) {
       const bool flushing = service.flushPhase() != luciole::TransferFlush::None;
       const bool waiting = job.conflict().has_value();
-      activity.info = infoText(measured, false, {}, !flushing && !waiting);
+      // A parked job has no live speed or time left, so the dialog leaves them out as the row does.
+      activity.info = infoText(measured, false, {}, !flushing && !waiting && !service.paused());
       if (flushing) {
         activity.state = ActivityState::Working;
         activity.summary = "Writing to device…";
@@ -403,11 +407,15 @@ namespace {
         }
         return;
       }
-      activity.state = measured.bytes || measured.completed ? ActivityState::Working : ActivityState::Preparing;
-      activity.summary = std::format(
-          "{} transferred · {} of {} source items", sizeText(measured.bytes), measured.completed, measured.total
-      );
-      applyTransferMeters(measured, activity);
+      activity.canPause = service.canPause();
+      activity.paused = service.paused();
+      activity.state = activity.paused
+          ? ActivityState::Paused
+          : (measured.bytes || measured.completed ? ActivityState::Working : ActivityState::Preparing);
+      activity.summary = (activity.paused ? "Paused · " : "")
+          + std::format("{} transferred · {} of {} source items", sizeText(measured.bytes), measured.completed,
+                        measured.total);
+      applyTransferMeters(measured, activity, activity.paused);
     } else {
       activity.info = infoText(measured, true, service.elapsed(), false);
       transferResults(activity, service.results(), details);

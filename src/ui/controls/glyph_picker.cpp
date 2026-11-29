@@ -224,7 +224,7 @@ GlyphPicker::GlyphPicker(std::function<void()> requestTooltipUpdate) {
           ui::button({
               .out = &m_resetButton,
               .text = "Reset to Default",
-              .variant = ButtonVariant::Ghost,
+              .variant = ButtonVariant::Default,
               .onClick =
                   [this] {
                     if (m_enabled && m_onReset) {
@@ -235,7 +235,7 @@ GlyphPicker::GlyphPicker(std::function<void()> requestTooltipUpdate) {
           ui::spacer(),
           ui::button({
               .text = "Cancel",
-              .variant = ButtonVariant::Ghost,
+              .variant = ButtonVariant::Default,
               .minWidth = 80.0F,
               .onClick =
                   [this] {

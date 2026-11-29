@@ -146,7 +146,7 @@ SettingsDialog::SettingsDialog(
            .text = "Reset All Settings",
            .glyph = "restore",
            .controlHeight = Style::controlHeightSm,
-           .variant = ButtonVariant::Ghost,
+           .variant = ButtonVariant::Default,
            .onClick = [this] { onResetClicked(); }}
       )
   );
@@ -262,9 +262,10 @@ void SettingsDialog::addGeneralPage() {
        {"Move Here", luciole::DropAction::Move}},
       "Without a modifier key"
   );
+  addBool(P::AlwaysShowFullPath, "Always Show Full Path", "Use an editable path in the location bar");
   addBool(
       P::SingleClickLocationEdit, "Single-Click Location Bar to Edit",
-      "Otherwise double-click the current folder or empty space"
+      "With breadcrumbs shown, click the current folder or empty space once to edit"
   );
   card("Tabs and Windows");
   addBool(P::SwitchToNewTab, "Switch to New Folder Tabs", "Otherwise keep browsing the current tab");
@@ -963,7 +964,7 @@ void SettingsDialog::disarmReset() {
     return;
   }
   m_reset->setText("Reset All Settings");
-  m_reset->setVariant(ButtonVariant::Ghost);
+  m_reset->setVariant(ButtonVariant::Default);
 }
 void SettingsDialog::reveal(const Node* node) {
   m_navigationScroll->requestScrollIntoView(node);

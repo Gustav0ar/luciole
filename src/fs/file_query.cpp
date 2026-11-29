@@ -307,3 +307,125 @@ std::optional<luciole::FileError> luciole::enumerateChildren(
   }
   return std::nullopt;
 }
+
+namespace {
+  class ChildQuery {
+  public:
+    ChildQuery(
+        const luciole::Location& parent, luciole::CancelToken token,
+        std::function<bool(const luciole::ChildInfo&)> visit,
+        std::function<void(std::optional<luciole::FileError>)> completed
+    )
+        : m_file(luciole::gioFile(parent)), m_token(std::move(token)), m_visit(std::move(visit)),
+          m_completed(std::move(completed)) {}
+
+    void start() {
+      if (m_token.cancelled()) {
+        finish();
+        return;
+      }
+      g_file_enumerate_children_async(
+          m_file.get(),
+          G_FILE_ATTRIBUTE_STANDARD_NAME "," G_FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME "," G_FILE_ATTRIBUTE_STANDARD_TYPE
+                                         "," G_FILE_ATTRIBUTE_STANDARD_IS_HIDDEN,
+          G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT, luciole::gioCancellable(m_token),
+          [](GObject* source, GAsyncResult* result, gpointer data) {
+            auto& self = *static_cast<ChildQuery*>(data);
+            GError* raw = nullptr;
+            self.m_enumerator.reset(g_file_enumerate_children_finish(G_FILE(source), result, &raw));
+            self.recordError(raw);
+            if (!self.m_enumerator) {
+              self.finish();
+            } else if (self.m_token.cancelled()) {
+              self.close();
+            } else {
+              self.next();
+            }
+          },
+          this
+      );
+    }
+
+  private:
+    void recordError(GError* raw) {
+      const luciole::GErrorPtr error(raw);
+      if (error && !m_error && !g_error_matches(error.get(), G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        m_error = luciole::fileError(*error);
+      }
+    }
+    void next() {
+      g_file_enumerator_next_files_async(
+          m_enumerator.get(), 64, G_PRIORITY_DEFAULT, luciole::gioCancellable(m_token),
+          [](GObject* source, GAsyncResult* result, gpointer data) {
+            auto& self = *static_cast<ChildQuery*>(data);
+            GError* raw = nullptr;
+            auto* files = g_file_enumerator_next_files_finish(G_FILE_ENUMERATOR(source), result, &raw);
+            self.recordError(raw);
+            bool more = files != nullptr && !self.m_error && !self.m_token.cancelled();
+            try {
+              for (auto* node = files; node && more; node = node->next) {
+                auto* info = G_FILE_INFO(node->data);
+                const char* name = g_file_info_get_name(info);
+                const char* display = g_file_info_get_display_name(info);
+                more = self.m_visit({
+                           .name = name,
+                           .displayName = display ? display : name,
+                           .type = luciole::fileType(g_file_info_get_file_type(info)),
+                           .hidden = g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_STANDARD_IS_HIDDEN)
+                               || (name && name[0] == '.'),
+                       })
+                    && !self.m_token.cancelled();
+              }
+            } catch (...) {
+              self.m_error = luciole::currentFileError();
+              more = false;
+            }
+            g_list_free_full(files, g_object_unref);
+            if (more) {
+              self.next();
+            } else {
+              self.close();
+            }
+          },
+          this
+      );
+    }
+    void close() {
+      // Cancellation must not abandon the provider's enumerator or move its final release onto a worker.
+      g_file_enumerator_close_async(
+          m_enumerator.get(), G_PRIORITY_DEFAULT, nullptr,
+          [](GObject* source, GAsyncResult* result, gpointer data) {
+            auto& self = *static_cast<ChildQuery*>(data);
+            GError* raw = nullptr;
+            (void)g_file_enumerator_close_finish(G_FILE_ENUMERATOR(source), result, &raw);
+            self.recordError(raw);
+            self.finish();
+          },
+          this
+      );
+    }
+    void finish() {
+      const std::unique_ptr<ChildQuery> self(this);
+      auto completed = std::move(m_completed);
+      auto error = m_token.cancelled() ? std::nullopt : std::move(m_error);
+      m_visit = {};
+      m_enumerator.reset();
+      m_file.reset();
+      completed(std::move(error));
+    }
+    luciole::GioPtr<GFile> m_file;
+    luciole::GioPtr<GFileEnumerator> m_enumerator;
+    luciole::CancelToken m_token;
+    std::function<bool(const luciole::ChildInfo&)> m_visit;
+    std::function<void(std::optional<luciole::FileError>)> m_completed;
+    std::optional<luciole::FileError> m_error;
+  };
+} // namespace
+
+void luciole::queryChildren(
+    const Location& parent, const CancelToken& token, std::function<bool(const ChildInfo&)> visit,
+    std::function<void(std::optional<FileError>)> completed
+) {
+  auto request = std::make_unique<ChildQuery>(parent, token, std::move(visit), std::move(completed));
+  request.release()->start();
+}

@@ -148,7 +148,7 @@ void AclEditor::rebuild() {
            .glyph = "trash",
            .controlHeight = Style::controlHeightSm,
            .enabled = m_editable,
-           .variant = ButtonVariant::Ghost,
+           .variant = ButtonVariant::Default,
            .onClick = [this] {
              m_defaults.clear();
              changed(true);
@@ -314,7 +314,7 @@ void AclEditor::rebuild() {
              .glyph = "calculator",
              .controlHeight = Style::controlHeightSm,
              .enabled = m_editable && (mask || rows.size() < luciole::maxAclEntries),
-             .variant = ButtonVariant::Ghost,
+             .variant = ButtonVariant::Default,
              .tooltip = "Set the mask to the union of the owning group and named rules",
              .onClick = [this, defaults] { recalculate(defaults); }}
         )

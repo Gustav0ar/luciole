@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 
 class Button;
@@ -19,6 +20,7 @@ class OperationHub;
 class OperationsView;
 class PageContext;
 class ProgressBar;
+class Spinner;
 class ScrollView;
 enum class ActivityAction;
 
@@ -41,6 +43,7 @@ private:
   void refreshDetails();
   void closed();
   void showButtonProgress(std::optional<float> progress);
+  void showButtonSpinner(bool spinning);
   float popupHeight(std::size_t count) const;
   // The toolbar button, or the main menu button while the toolbar button is hidden.
   LayoutRect popupAnchor() const;
@@ -61,6 +64,9 @@ private:
   bool m_detailsLive = false;
   Timer m_progress;
   ProgressBar* m_buttonProgress = nullptr;
+  // The toolbar button's tooltip text, read by its refreshing tooltip provider.
+  std::string m_tooltip = "File operations";
+  Spinner* m_buttonSpinner = nullptr;
   std::size_t m_count = 0;
   std::optional<std::array<int, 4>> m_anchor;
   std::optional<std::uint64_t> m_pendingDetails;

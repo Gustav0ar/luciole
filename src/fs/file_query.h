@@ -74,4 +74,10 @@ namespace luciole {
   std::optional<FileError> enumerateChildren(
       const Location& parent, const CancelToken& token, const std::function<bool(const ChildInfo&)>& visit
   );
+  // Asynchronous counterpart. Visits batches on the initiating main context and closes before completing.
+  // Provider file/enumerator ownership stays on that context, including cancelled and obsolete requests.
+  void queryChildren(
+      const Location& parent, const CancelToken& token, std::function<bool(const ChildInfo&)> visit,
+      std::function<void(std::optional<FileError>)> completed
+  );
 } // namespace luciole

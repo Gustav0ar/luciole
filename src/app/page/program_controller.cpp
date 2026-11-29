@@ -111,12 +111,14 @@ void ProgramController::confirm(const luciole::ActionRequest& request, luciole::
   text("Run this command only if you trust this launcher. Permission applies to this launch only.", 3);
   auto buttons = ui::row({.justify = FlexJustify::End, .gap = Style::spaceSm});
   auto cancel =
-      ui::button({.text = "Cancel", .variant = ButtonVariant::Ghost, .onClick = [this] { m_page.dismissPopup(); }});
+      ui::button({.text = "Cancel", .variant = ButtonVariant::Default, .onClick = [this] { m_page.dismissPopup(); }});
   auto* focus = cancel.get();
   buttons->addChild(std::move(cancel));
   buttons->addChild(
       ui::button(
-          {.text = "Launch Once", .onClick = [this, capturedRequest = request, program = std::move(program)] mutable {
+          {.text = "Launch Once",
+           .variant = ButtonVariant::Primary,
+           .onClick = [this, capturedRequest = request, program = std::move(program)] mutable {
              auto captured = std::move(capturedRequest);
              auto selected = std::move(program);
              m_page.dismissPopup();

@@ -143,7 +143,7 @@ FilePreviewView::FilePreviewView(
             ui::button(
                 {.out = &m_openWith,
                  .text = "Open With…",
-                 .variant = ButtonVariant::Ghost,
+                 .variant = ButtonVariant::Default,
                  .onClick = std::move(openWith)}
             ),
             ui::button(

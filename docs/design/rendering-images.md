@@ -20,6 +20,10 @@ Preserve PrepareFrame → Update → Layout → Render.
 
 Callbacks schedule the required phase. They do not synchronously rebuild a scene from an arbitrary worker or input callback. Virtual cells release work when hidden, retired or rebound; bounded pooling must not retain every file in a large directory.
 
+Properties swaps its editor ScrollView for a virtualized permission-results list inside an application-owned body. When measuring the popup's natural height, that body measures the editor even while results are visible: the virtual list itself has no natural height. Ordinary flex arrangement gives the visible list the remaining space above the summary and actions, and the shared dialog cap keeps it within the window. Remeasuring at the current width preserves this behavior through resizing without a fixed minimum height or nested scrolling.
+
+[Nautilus's Properties implementation](https://github.com/GNOME/nautilus/blob/main/src/nautilus-properties.c) likewise measures natural height at the dialog width before updating its size. This is a source comparison of sizing, not a live application check or a matching results workflow. Luciole's editor and results share their height deliberately.
+
 ## Icon theme updates
 
 Luciole owns icon selection and monitoring in `src/system/icon_resolver.*` and `icon_theme_poll_source.*`. Desktop GSettings selects the theme when its schema is available; GTK settings.ini provides a fallback. The main-loop watcher observes `changed::icon-theme`, reads the key after connecting, and debounces selection changes alongside existing artwork file watches. Accepted changes invalidate the application icon cache and rebind browser artwork. GSettings objects are optional when the schema is absent; observer teardown disconnects callbacks. The `icon-theme` suite uses private schemas/settings and artwork to exercise selection, fallback, live changes and file replacement.

@@ -44,7 +44,7 @@ NameDialog::NameDialog(
           ui::button(
               {.out = &m_cancel,
                .text = "Cancel",
-               .variant = ButtonVariant::Ghost,
+               .variant = ButtonVariant::Default,
                .minWidth = 80.0F,
                .onClick = std::move(cancel)}
           ),
