@@ -8,6 +8,7 @@
 #include "fs/location_mount.h"
 #include "fs/native_listing.h"
 #include "fs/recursive_search.h"
+#include "fs/transfer_types.h"
 
 #include <array>
 #include <glib.h>
@@ -92,6 +93,17 @@ namespace luciole {
     bool forward();
     bool up();
     void refresh();
+    bool monitored() const { return m_session.monitored(); }
+    bool hasUnmonitoredNative() const;
+    void setPollingActive(bool active);
+    void setUpdatesDeferred(bool deferred);
+    void setVisibleEntries(std::vector<EntryId> ids);
+    // Notifies this controller (and its expanded tree or recursive search) that matching locations mutated.
+    void notifyLocationsChanged(
+        const std::function<LocationImpact(const Location&, const DirectorySession&, bool recursive)>& impact,
+        bool visible, bool metadataOnly = false, bool includeMonitored = false
+    );
+    void refreshIfStale();
     MountInteraction* mountInteraction() const;
     void stop();
     void toggleHidden();
@@ -247,6 +259,11 @@ namespace luciole {
     bool m_searchComposing = false;
     bool m_searchActive = false;
     bool m_searchRecursive = true;
+    bool m_pollingActive = false;
+    bool m_updatesDeferred = false;
+    bool m_stale = false;
+    bool m_staleMetadata = false;
+    std::vector<EntryId> m_visibleEntries;
     std::uint64_t m_revision = 0;
     std::uint64_t m_contextSerial = 0;
     struct Reference {

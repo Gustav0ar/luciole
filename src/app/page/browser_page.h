@@ -136,6 +136,13 @@ public:
   }
   void reviewOperation(luciole::JobId id, bool retry);
   void transfersFinished(const std::vector<luciole::TransferResult>& results) override;
+  void
+  locationsChanged(std::span<const luciole::Location> locations, bool metadataOnly, bool includeMonitored) override;
+  void aliasesChanged(
+      std::span<const luciole::Location> originalLocations, std::span<const luciole::NativeMutationAlias> aliases,
+      bool metadataOnly, bool includeMonitored
+  ) override;
+  bool wantsNativeAliases() const override;
   void leaveDrive(const luciole::Location& root) override;
   bool driveReadersBusy(const luciole::Location& root) const override;
   // The shared thumbnail service changed.
@@ -162,6 +169,7 @@ public:
   // The window dispatcher's focus moved to `focused`.
   void focusChanged(InputArea* focused);
   void windowFocusChanged(bool entered);
+  void windowVisibilityChanged(bool visible);
   bool completeLocationOnTab(std::uint32_t modifiers);
   bool inlineRenameTab(bool reverse);
   void commitInlineRename();
@@ -258,6 +266,14 @@ private:
   void pinTargets(const std::vector<luciole::DirectoryEntry>& targets);
   void unpinTargets(const std::vector<luciole::DirectoryEntry>& targets);
   void openPatternSelection(const luciole::ActionRequest& request);
+  void notifyLocationsChanged(
+      const std::function<
+          luciole::LocationImpact(const luciole::Location&, const luciole::DirectorySession&, bool recursive)>& impact,
+      bool metadataOnly = false, bool includeMonitored = false
+  );
+  void refreshIfStale();
+  void syncPolling();
+  void syncVisibleEntries();
 
   void actionError(std::string message) override;
   void setActionMessage(std::string message) override;
@@ -531,8 +547,7 @@ private:
   std::optional<InputDispatcher::TabFocusSnapshot> m_stashedFocus;
   std::optional<luciole::BrowseViewport> m_inactiveViewport;
   std::function<void(WorkspaceCommand, std::optional<luciole::Location>)> m_workspaceRequest;
-  bool m_visible = false, m_active = false;
-  bool m_pendingProviderRefresh = false;
+  bool m_visible = false, m_active = false, m_windowVisible = true;
   luciole::TabId m_workspaceId;
   std::uint64_t m_nextFocusKey = 0;
   std::function<bool()> m_popupAvailable, m_hasOther;

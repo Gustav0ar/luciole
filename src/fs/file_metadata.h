@@ -22,6 +22,13 @@ namespace luciole {
     bool operator==(const FileIdentity&) const = default;
   };
 
+  // Native kernel device and inode pair for matching folder symlink and bind-mount aliases.
+  struct FolderIdentity {
+    std::uint64_t device = 0;
+    std::uint64_t inode = 0;
+    bool operator==(const FolderIdentity&) const = default;
+  };
+
   // A provider's change time (ctime), with subsecond precision; detects edits that restore the modification time.
   struct ChangeRevision {
     std::uint64_t seconds = 0;
@@ -44,6 +51,7 @@ namespace luciole {
     std::optional<bool> rename;
     std::optional<bool> trash;
     std::optional<bool> remove;
+    bool operator==(const FileAccess&) const = default;
   };
 
   struct FilesystemInfo {
@@ -51,10 +59,12 @@ namespace luciole {
     std::optional<bool> remote;
     std::optional<std::string> type;
     std::optional<std::uint64_t> freeBytes = std::nullopt;
+    bool operator==(const FilesystemInfo&) const = default;
   };
 
   struct DirectoryMetadata {
     FileAccess access;
     FilesystemInfo filesystem;
+    bool operator==(const DirectoryMetadata&) const = default;
   };
 } // namespace luciole

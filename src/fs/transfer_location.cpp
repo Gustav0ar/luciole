@@ -1,10 +1,15 @@
 #include "fs/gio_interop.h"
+#include "fs/system_mounts.h"
 #include "fs/transfer_types.h"
 
 #include <algorithm>
+#include <fcntl.h>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unordered_set>
 
 namespace {
   using Uri = std::unique_ptr<GUri, decltype(&g_uri_unref)>;
@@ -220,19 +225,178 @@ bool luciole::transferLocationInside(const Location& child, const Location& pare
   return path->starts_with(prefix);
 }
 
+namespace {
+  constexpr std::size_t kMaxDirectChildren = 32;
+
+  void addDirectChild(luciole::LocationImpact& impact, std::string_view name) {
+    if (impact.fullRefresh) {
+      return;
+    }
+    if (name.empty() || name == "." || name == ".." || name == ".hidden" || name.contains('/')) {
+      impact.fullRefresh = true;
+      impact.directChildren.clear();
+      return;
+    }
+    if (std::ranges::contains(impact.directChildren, name)) {
+      return;
+    }
+    if (impact.directChildren.size() >= kMaxDirectChildren) {
+      impact.fullRefresh = true;
+      impact.directChildren.clear();
+      return;
+    }
+    impact.directChildren.emplace_back(name);
+  }
+
+  void accumulateLocationImpact(
+      const luciole::Location& item, const luciole::Location& location, bool recursive, luciole::LocationImpact& impact
+  ) {
+    if (luciole::transferLocationsEqual(item, location) || luciole::transferLocationInside(location, item)) {
+      impact.affected = true;
+      impact.fullRefresh = true;
+      impact.directChildren.clear();
+      return;
+    }
+    if (const auto parent = item.parent(); parent && luciole::transferLocationsEqual(*parent, location)) {
+      impact.affected = true;
+      if (const auto name = item.basename()) {
+        addDirectChild(impact, *name);
+      } else {
+        impact.fullRefresh = true;
+        impact.directChildren.clear();
+      }
+      return;
+    }
+    if (recursive && luciole::transferLocationInside(item, location)) {
+      impact.affected = true;
+      impact.fullRefresh = true;
+      impact.directChildren.clear();
+    }
+  }
+} // namespace
+
+luciole::LocationImpact luciole::transferImpactOnLocation(
+    const std::vector<TransferResult>& results, const Location& location, bool recursive
+) {
+  LocationImpact impact;
+  for (const auto& result : results) {
+    // Root locations cover their merge children too. Never scan the potentially
+    // 100000 child outcomes separately on the UI thread.
+    accumulateLocationImpact(result.source, location, recursive, impact);
+    if (result.destination) {
+      accumulateLocationImpact(*result.destination, location, recursive, impact);
+    }
+    if (impact.fullRefresh) {
+      break;
+    }
+  }
+  return impact;
+}
+
+luciole::LocationImpact
+luciole::locationsImpactOnLocation(std::span<const Location> changed, const Location& location, bool recursive) {
+  LocationImpact impact;
+  for (const auto& item : changed) {
+    accumulateLocationImpact(item, location, recursive, impact);
+    if (impact.fullRefresh) {
+      break;
+    }
+  }
+  return impact;
+}
+
+luciole::LocationImpact luciole::aliasesImpactOnFolder(
+    std::span<const NativeMutationAlias> aliases, const std::optional<FolderIdentity>& folderIdentity
+) {
+  LocationImpact impact;
+  if (!folderIdentity) {
+    return impact;
+  }
+  for (const auto& alias : aliases) {
+    if (alias.itemIdentity && *folderIdentity == *alias.itemIdentity) {
+      impact.affected = true;
+      impact.fullRefresh = true;
+      impact.directChildren.clear();
+      break;
+    }
+    if (alias.parentIdentity && *folderIdentity == *alias.parentIdentity) {
+      impact.affected = true;
+      addDirectChild(impact, alias.childName);
+    }
+  }
+  return impact;
+}
+
+std::vector<luciole::NativeMutationAlias>
+luciole::resolveNativeMutationAliases(std::span<const Location> locations, bool followFinalItem) {
+  constexpr std::size_t kMaxAliasItems = 32;
+  std::vector<Location> candidates;
+  std::unordered_set<std::string> seen;
+  for (const auto& location : locations) {
+    if (!location.nativePath()) {
+      continue;
+    }
+    if (seen.insert(location.uri()).second) {
+      candidates.push_back(location);
+      if (candidates.size() >= kMaxAliasItems) {
+        break;
+      }
+    }
+  }
+  if (candidates.empty()) {
+    return {};
+  }
+
+  const auto configured = configuredSystemMounts();
+  const auto mounted = readMountedFilesystems();
+  const auto safeAutomount = [&](const Location& location, bool followFinal) {
+    const auto automount = resolveAutomountFor(location, configured, followFinal);
+    return !automount || mountState(*automount, mounted) == SystemMountState::Mounted;
+  };
+  const auto statIdentity = [](const std::string& path, bool followFinal) -> std::optional<FolderIdentity> {
+    struct statx info{};
+    const int flags = AT_NO_AUTOMOUNT | (followFinal ? 0 : AT_SYMLINK_NOFOLLOW);
+    if (::statx(AT_FDCWD, path.c_str(), flags, STATX_INO, &info) != 0 || (info.stx_mask & STATX_INO) == 0) {
+      return std::nullopt;
+    }
+    return FolderIdentity{
+        .device = static_cast<std::uint64_t>(makedev(info.stx_dev_major, info.stx_dev_minor)),
+        .inode = info.stx_ino,
+    };
+  };
+
+  std::vector<NativeMutationAlias> result;
+  result.reserve(candidates.size());
+  for (const auto& location : candidates) {
+    const auto path = location.nativePath();
+    if (!path) {
+      continue;
+    }
+    NativeMutationAlias alias;
+    if (auto name = location.basename()) {
+      alias.childName = std::move(*name);
+    }
+    if (const auto parent = location.parent()) {
+      if (const auto parentPath = parent->nativePath(); parentPath && safeAutomount(*parent, true)) {
+        alias.parentIdentity = statIdentity(*parentPath, true);
+      }
+    }
+    if (safeAutomount(location, followFinalItem)) {
+      alias.itemIdentity = statIdentity(*path, followFinalItem);
+    }
+    if (alias.parentIdentity || alias.itemIdentity) {
+      result.push_back(std::move(alias));
+    }
+  }
+  return result;
+}
+
 bool luciole::transferAffectsLocation(
     const std::vector<TransferResult>& results, const Location& location, bool recursive
 ) {
-  const auto affected = [&](const Location& item) {
-    const auto parent = item.parent();
-    return transferLocationsEqual(item, location)
-        || transferLocationInside(location, item)
-        || (parent && transferLocationsEqual(*parent, location))
-        || (recursive && transferLocationInside(item, location));
-  };
-  return std::ranges::any_of(results, [&](const auto& result) {
-    // Root locations cover their merge children too. Never scan the potentially
-    // 100000 child outcomes separately on the UI thread.
-    return affected(result.source) || (result.destination && affected(*result.destination));
-  });
+  return transferImpactOnLocation(results, location, recursive).affected;
+}
+
+bool luciole::locationsAffectLocation(std::span<const Location> changed, const Location& location, bool recursive) {
+  return locationsImpactOnLocation(changed, location, recursive).affected;
 }

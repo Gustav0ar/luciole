@@ -272,6 +272,9 @@ void luciole::BrowserController::loadVisit() {
   m_query = query;
   m_searchComposing = false;
   m_searchActive = false;
+  m_stale = false;
+  m_staleMetadata = false;
+  m_visibleEntries.clear();
   advanceContext();
   m_switchingSources = true;
   m_search.cancel();
@@ -284,6 +287,7 @@ void luciole::BrowserController::loadVisit() {
     m_searchActive = true;
     m_search.start(destination, query, m_model.filter().showHidden, m_model.filter().showBackups);
   }
+  setPollingActive(m_pollingActive);
 }
 void luciole::BrowserController::open(const Location& location) {
   const auto destination = location; // NOLINT(performance-unnecessary-copy-initialization)
@@ -432,6 +436,8 @@ void luciole::BrowserController::refresh() {
     m_mount->cancel();
   }
   m_mountAttempted = false;
+  m_stale = false;
+  m_staleMetadata = false;
   m_message.clear();
   if (m_query.empty() || !m_searchRecursive) {
     if (m_tree && m_query.empty()) {
@@ -443,12 +449,103 @@ void luciole::BrowserController::refresh() {
   }
 }
 
+void luciole::BrowserController::setPollingActive(bool active) {
+  m_pollingActive = active;
+  const bool browseActive = !m_searchActive && active;
+  m_session.setPollingActive(browseActive);
+  if (m_tree) {
+    m_tree->setPollingActive(browseActive);
+  }
+}
+
+bool luciole::BrowserController::hasUnmonitoredNative() const {
+  const auto& location = m_session.snapshot().location;
+  if (location && location->isNative() && !m_session.monitored()) {
+    return true;
+  }
+  return m_tree && m_tree->hasUnmonitoredNative();
+}
+
+void luciole::BrowserController::setUpdatesDeferred(bool deferred) {
+  if (m_updatesDeferred == deferred) {
+    return;
+  }
+  m_updatesDeferred = deferred;
+  m_session.setUpdatesDeferred(deferred);
+  if (m_tree) {
+    m_tree->setUpdatesDeferred(deferred);
+  }
+}
+
+void luciole::BrowserController::setVisibleEntries(std::vector<EntryId> ids) {
+  if (m_searchActive) {
+    return;
+  }
+  if (m_tree) {
+    std::erase_if(ids, [this](EntryId id) { return m_model.treeParent(id).has_value(); });
+  }
+  if (m_visibleEntries == ids) {
+    return;
+  }
+  m_visibleEntries = ids;
+  m_session.setVisibleEntries(std::move(ids));
+}
+
+void luciole::BrowserController::notifyLocationsChanged(
+    const std::function<LocationImpact(const Location&, const DirectorySession&, bool recursive)>& impact, bool visible,
+    bool metadataOnly, bool includeMonitored
+) {
+  const auto& current = m_session.snapshot().location;
+  const bool recursive = m_searchActive && !m_query.empty();
+  if (current && (recursive || includeMonitored || !m_session.monitored())) {
+    const auto result = impact(*current, m_session, recursive);
+    if (result.affected) {
+      if (visible) {
+        m_stale = false;
+        m_staleMetadata = false;
+        if (recursive) {
+          startSearch();
+        } else if (!result.fullRefresh && !result.directChildren.empty()) {
+          m_session.revalidateChildren(result.directChildren, metadataOnly);
+        } else {
+          m_session.revalidate(metadataOnly);
+        }
+      } else {
+        m_stale = true;
+        m_staleMetadata = m_staleMetadata || metadataOnly;
+      }
+    }
+  }
+  if (m_tree && !recursive) {
+    m_tree->notifyLocationsChanged(
+        [&](const Location& location, const DirectorySession& session) { return impact(location, session, false); },
+        visible, metadataOnly, includeMonitored
+    );
+  }
+}
+
+void luciole::BrowserController::refreshIfStale() {
+  const bool metadata = std::exchange(m_staleMetadata, false);
+  if (std::exchange(m_stale, false)) {
+    if (m_searchActive && !m_query.empty()) {
+      startSearch();
+    } else {
+      m_session.revalidate(metadata);
+    }
+  }
+  if (m_tree) {
+    m_tree->refreshStale();
+  }
+}
+
 void luciole::BrowserController::stop() {
   if (m_tree) {
     m_tree->clear();
   }
   m_restoring = false;
   m_restoredViewport.reset();
+  m_stale = false;
+  m_staleMetadata = false;
   advanceContext();
   if (m_query.empty() || !m_searchRecursive) {
     m_session.cancel();
@@ -543,6 +640,10 @@ void luciole::BrowserController::startSearch() {
     return;
   }
   m_searchActive = true;
+  m_session.setPollingActive(false);
+  if (m_tree) {
+    m_tree->setPollingActive(false);
+  }
   m_search.start(*m_session.snapshot().location, m_query, m_model.filter().showHidden, m_model.filter().showBackups);
 }
 
@@ -577,6 +678,7 @@ void luciole::BrowserController::editSearchQuery(std::string text) {
     return;
   }
   if (m_query.empty()) {
+    setPollingActive(m_pollingActive);
     publish(m_session.snapshot());
     return;
   }
@@ -622,6 +724,7 @@ void luciole::BrowserController::setSearchQuery(std::string text) {
   m_message.clear();
   if (m_query.empty() || !m_searchRecursive) {
     m_search.cancel();
+    setPollingActive(m_pollingActive);
     publish(m_session.snapshot());
   } else {
     startSearch();
@@ -1180,6 +1283,8 @@ void luciole::BrowserController::setExpandableFolders(bool enabled) {
   m_tree.reset();
   if (enabled) {
     m_tree = std::make_unique<DirectoryTree>(m_model);
+    m_tree->setPollingActive(!m_searchActive && m_pollingActive);
+    m_tree->setUpdatesDeferred(m_updatesDeferred);
   }
   updateMetadataPolicy();
   if (m_query.empty()) {

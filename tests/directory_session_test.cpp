@@ -1114,6 +1114,76 @@ namespace {
     ready(pump, session);
     TEST_CHECK(session.snapshot().entries.brief(pictureIndex).id == initial.brief(pictureIndex).id);
     TEST_CHECK(!session.snapshot().entries.known(pictureIndex) && rich.known(pictureIndex)->size == 72);
+    // Metadata-only refresh updates BrowseCatalogue facts even when the entry names did not change.
+    pump.until([&] {
+      session.requestMetadata(pictureIndex, initial.brief(pictureIndex).id, luciole::EntryDetails::Permissions);
+      const auto* value = session.snapshot().entries.known(pictureIndex);
+      return value && (value->queriedDetails & luciole::EntryDetails::Permissions) != 0;
+    });
+    const auto oldMode = session.snapshot().entries.known(pictureIndex)->details.mode;
+    TEST_CHECK(oldMode.has_value());
+    TEST_CHECK(::chmod((fixture.path / "picture").c_str(), (*oldMode & 07777U) == 0640U ? 0600U : 0640U) == 0);
+    const std::uint32_t expectedMode = (*oldMode & 07777U) == 0640U ? 0600U : 0640U;
+    session.revalidate(true);
+    pump.until([&] {
+      session.requestMetadata(pictureIndex, initial.brief(pictureIndex).id, luciole::EntryDetails::Permissions);
+      const auto* value = session.snapshot().entries.known(pictureIndex);
+      return value && value->details.mode && (*value->details.mode & 07777U) == expectedMode;
+    });
+    // Metadata-only refresh on an unmonitored BrowseCatalogue updates cached row facts without losing factsOrder.
+    {
+      Fixture remoteCatalogue;
+      remoteCatalogue.write("target", "123");
+      remoteCatalogue.write("neighbor", "abcd");
+      for (int i = 0; i < 525; ++i) {
+        remoteCatalogue.write(std::format("item-{:04d}", i));
+      }
+      DirectorySession unmonitored;
+      unmonitored.setCatalogueEnabled(true);
+      unmonitored.setProbePolicy({
+          .networkCheck = [](const std::string&) { return true; },
+          .minInterval = 30ms,
+          .maxInterval = 60ms,
+          .skipLocalMonitor = true,
+          .onProbe = {},
+      });
+      unmonitored.open(remoteCatalogue.location());
+      ready(pump, unmonitored);
+      TEST_CHECK(!unmonitored.monitored() && unmonitored.snapshot().entries.isCatalogue());
+      std::size_t targetIdx = 0;
+      std::size_t neighborIdx = 0;
+      for (std::size_t i = 0; i < unmonitored.snapshot().entries.size(); ++i) {
+        const auto name = unmonitored.snapshot().entries.brief(i).name;
+        if (name == "target") {
+          targetIdx = i;
+        } else if (name == "neighbor") {
+          neighborIdx = i;
+        }
+      }
+      const auto targetId = unmonitored.snapshot().entries.brief(targetIdx).id;
+      const auto neighborId = unmonitored.snapshot().entries.brief(neighborIdx).id;
+      pump.until([&] {
+        unmonitored.requestMetadata(targetIdx, targetId, luciole::EntryDetails::Permissions);
+        unmonitored.requestMetadata(neighborIdx, neighborId, 0);
+        const auto* targetKnown = unmonitored.snapshot().entries.known(targetIdx);
+        const auto* neighborKnown = unmonitored.snapshot().entries.known(neighborIdx);
+        return targetKnown
+            && (targetKnown->queriedDetails & luciole::EntryDetails::Permissions) != 0
+            && neighborKnown != nullptr;
+      });
+      const auto beforeMode = unmonitored.snapshot().entries.known(targetIdx)->details.mode;
+      TEST_CHECK(beforeMode.has_value() && unmonitored.snapshot().entries.known(targetIdx)->size == 3);
+      const std::uint32_t nextMode = (*beforeMode & 07777U) == 0640U ? 0600U : 0640U;
+      remoteCatalogue.write("target", "1234567");
+      TEST_CHECK(::chmod((remoteCatalogue.path / "target").c_str(), nextMode) == 0);
+      // Silent metadata-only revalidation must refresh already-cached facts automatically (no new requestMetadata).
+      unmonitored.revalidate(true);
+      pump.until([&] {
+        const auto* value = unmonitored.snapshot().entries.known(targetIdx);
+        return value && value->size == 7 && value->details.mode && (*value->details.mode & 07777U) == nextMode;
+      });
+      TEST_CHECK(unmonitored.snapshot().entries.known(neighborIdx) != nullptr);
+    }
     // A retired ID cannot populate a new snapshot, and cancellation suppresses queued work.
     session.requestMetadata(pictureIndex, UINT64_MAX);
     session.requestMetadata(pictureIndex, session.snapshot().entries.brief(pictureIndex).id);
@@ -1247,6 +1317,239 @@ namespace {
     filesystem.f_type = EXT4_SUPER_MAGIC;
     TEST_CHECK(!luciole::networkFilesystem(filesystem, disk));
   }
+
+  void testFocusedStampPollingAndIdentityPreservation(Pump& pump) {
+    Fixture fixture;
+    fixture.write("keep.txt", "keep");
+    fixture.write("replace.txt", "before");
+
+    DirectorySession session;
+    session.setProbePolicy({
+        .networkCheck = [](const std::string&) { return true; },
+        .minInterval = 30ms,
+        .maxInterval = 60ms,
+        .skipLocalMonitor = true,
+        .onProbe = {},
+    });
+    session.open(fixture.location());
+    ready(pump, session);
+    pump.until([&session] { return !session.snapshot().metadataLoading; });
+    TEST_CHECK(!session.monitored());
+    const auto keepId = entry(session, "keep.txt").id;
+    const auto replaceId = entry(session, "replace.txt").id;
+
+    // Unfocused/hidden sessions must never poll or trigger rescans.
+    const auto idleGeneration = session.snapshot().generation;
+    fixture.write("added-while-unfocused.txt", "hello");
+    const auto waitEnd = std::chrono::steady_clock::now() + 140ms;
+    pump.until([&waitEnd] { return std::chrono::steady_clock::now() >= waitEnd; });
+    TEST_CHECK(session.snapshot().generation == idleGeneration);
+    TEST_CHECK(!hasEntry(session, "added-while-unfocused.txt"));
+
+    // Focusing immediately probes the directory stamp, refreshes silently and keeps untouched IDs.
+    session.setPollingActive(true);
+    pump.until([&session] { return hasEntry(session, "added-while-unfocused.txt"); });
+    TEST_CHECK(entry(session, "keep.txt").id == keepId);
+    TEST_CHECK(entry(session, "replace.txt").id == replaceId);
+
+    // Replacing a file while focused gets picked up by the stamp probe and assigns a fresh ID to the replacement.
+    fs::remove(fixture.path / "replace.txt");
+    fixture.write("replace.txt", "after-replacement");
+    pump.until([&session, replaceId] {
+      return hasEntry(session, "replace.txt")
+          && entry(session, "replace.txt").size == 17
+          && entry(session, "replace.txt").id != replaceId;
+    });
+    TEST_CHECK(entry(session, "keep.txt").id == keepId);
+
+    // Unchanged probes and silent revalidations keep the same generation and never republish entries.
+    pump.until([&session] { return !session.snapshot().metadataLoading; });
+    const auto stableGeneration = session.snapshot().generation;
+    auto lastFreeBytes = session.snapshot().metadata.filesystem.freeBytes;
+    const auto stableAccess = session.snapshot().metadata.access;
+    unsigned unexpectedCallbacks = 0;
+    session.setChangedCallback([&] {
+      const auto currentFree = session.snapshot().metadata.filesystem.freeBytes;
+      if (session.snapshot().generation != stableGeneration
+          || session.snapshot().metadata.access != stableAccess
+          || currentFree == lastFreeBytes) {
+        ++unexpectedCallbacks;
+      }
+      lastFreeBytes = currentFree;
+    });
+    session.revalidate();
+    const auto quietEnd = std::chrono::steady_clock::now() + 140ms;
+    pump.until([&quietEnd] { return std::chrono::steady_clock::now() >= quietEnd; });
+    TEST_CHECK(unexpectedCallbacks == 0 && session.snapshot().generation == stableGeneration);
+
+    // Leaving focus stops polling completely.
+    session.setChangedCallback({});
+    session.setPollingActive(false);
+    fixture.write("added-after-unfocus.txt", "later");
+    const auto unfocusedEnd = std::chrono::steady_clock::now() + 140ms;
+    pump.until([&unfocusedEnd] { return std::chrono::steady_clock::now() >= unfocusedEnd; });
+    TEST_CHECK(!hasEntry(session, "added-after-unfocus.txt"));
+  }
+
+  void testVisiblePollingDeferralAndInPlaceEdits(Pump& pump) {
+    Fixture fixture;
+    fixture.write("watched.txt", "1234");
+    fixture.write("other.txt", "abc");
+
+    std::atomic<unsigned> probeCount{0};
+    DirectorySession::ProbePolicy policy{
+        .networkCheck = [](const std::string&) { return true; },
+        .minInterval = 30ms,
+        .maxInterval = 60ms,
+        .skipLocalMonitor = true,
+        .onProbe = [&probeCount] { ++probeCount; },
+    };
+
+    DirectorySession first;
+    DirectorySession second;
+    first.setProbePolicy(policy);
+    second.setProbePolicy(policy);
+    first.open(fixture.location());
+    second.open(fixture.location());
+    ready(pump, first);
+    ready(pump, second);
+    pump.until([&] { return !first.snapshot().metadataLoading && !second.snapshot().metadataLoading; });
+
+    const auto watchedIdFirst = entry(first, "watched.txt").id;
+    const auto watchedIdSecond = entry(second, "watched.txt").id;
+    first.setVisibleEntries({watchedIdFirst});
+    second.setVisibleEntries({watchedIdSecond});
+
+    // Shared polling updates both views while deduplicating probes across sessions on the same URI.
+    first.setPollingActive(true);
+    second.setPollingActive(true);
+    {
+      std::ofstream out(fixture.path / "watched.txt", std::ios::binary | std::ios::app);
+      out << "567890";
+    }
+    pump.until([&] { return entry(first, "watched.txt").size == 10 && entry(second, "watched.txt").size == 10; });
+    TEST_CHECK(entry(first, "watched.txt").id == watchedIdFirst);
+    TEST_CHECK(entry(second, "watched.txt").id == watchedIdSecond);
+    TEST_CHECK(probeCount.load() >= 1);
+
+    // Deferring updates during an active drag or open context menu freezes rows until the gesture ends.
+    first.setUpdatesDeferred(true);
+    const auto deferredGeneration = first.snapshot().generation;
+    fixture.write("during-drag.txt", "hold");
+    pump.until([&] { return hasEntry(second, "during-drag.txt"); });
+    TEST_CHECK(first.snapshot().generation == deferredGeneration && !hasEntry(first, "during-drag.txt"));
+    first.setUpdatesDeferred(false);
+    pump.until([&] { return hasEntry(first, "during-drag.txt"); });
+
+    // Targeted child revalidation patches one file in place without swallowing an unrelated creation's parent stamp.
+    first.setPollingActive(false);
+    second.setPollingActive(false);
+    const auto otherId = entry(first, "other.txt").id;
+    {
+      std::ofstream out(fixture.path / "other.txt", std::ios::binary | std::ios::app);
+      out << "defgh";
+    }
+    fixture.write("unannounced.txt", "new");
+    first.revalidateChildren({"other.txt"}, true);
+    pump.until([&] { return entry(first, "other.txt").size == 8; });
+    TEST_CHECK(entry(first, "other.txt").id == otherId && !hasEntry(first, "unannounced.txt"));
+    first.setPollingActive(true);
+    pump.until([&] { return hasEntry(first, "unannounced.txt"); });
+    first.setPollingActive(false);
+
+    // In-flight patches started right before deferral do not publish until the gesture ends.
+    {
+      std::ofstream out(fixture.path / "other.txt", std::ios::binary | std::ios::app);
+      out << "ijkl";
+    }
+    const auto preDeferGen = first.snapshot().generation;
+    first.revalidateChildren({"other.txt"}, true);
+    first.setUpdatesDeferred(true);
+    const auto deferEnd = std::chrono::steady_clock::now() + 120ms;
+    pump.until([&deferEnd] { return std::chrono::steady_clock::now() >= deferEnd; });
+    TEST_CHECK(first.snapshot().generation == preDeferGen && entry(first, "other.txt").size == 8);
+    first.setUpdatesDeferred(false);
+    pump.until([&] { return entry(first, "other.txt").size == 12; });
+
+    // Shared child probes compare observed metadata against each subscriber's own snapshot, not one shared baseline.
+    {
+      Fixture skewFixture;
+      skewFixture.write("shared.txt", "123");
+      DirectorySession::ProbePolicy skewPolicy{
+          .networkCheck = [](const std::string&) { return true; },
+          .minInterval = 25ms,
+          .maxInterval = 50ms,
+          .skipLocalMonitor = true,
+          .onProbe = {},
+      };
+      DirectorySession stalePane;
+      stalePane.setProbePolicy(skewPolicy);
+      stalePane.open(skewFixture.location());
+      ready(pump, stalePane);
+      TEST_CHECK(entry(stalePane, "shared.txt").size == 3);
+
+      {
+        std::ofstream out(skewFixture.path / "shared.txt", std::ios::binary | std::ios::app);
+        out << "45678901";
+      }
+      DirectorySession freshPane;
+      freshPane.setProbePolicy(skewPolicy);
+      freshPane.open(skewFixture.location());
+      ready(pump, freshPane);
+      TEST_CHECK(entry(freshPane, "shared.txt").size == 11);
+
+      stalePane.setVisibleEntries({entry(stalePane, "shared.txt").id});
+      freshPane.setVisibleEntries({entry(freshPane, "shared.txt").id});
+      freshPane.setPollingActive(true);
+      stalePane.setPollingActive(true);
+      pump.until([&] { return entry(stalePane, "shared.txt").size == 11; });
+    }
+
+    // Monitored local rescans respect gesture deferral and publish cleanly once updates resume.
+    {
+      Fixture localFixture;
+      localFixture.write("visible.txt", "ok");
+      DirectorySession localSession;
+      localSession.open(localFixture.location());
+      ready(pump, localSession);
+      TEST_CHECK(localSession.monitored() && !entry(localSession, "visible.txt").hidden);
+
+      localSession.setUpdatesDeferred(true);
+      const auto genBefore = localSession.snapshot().generation;
+      localFixture.write(".hidden", "visible.txt\n");
+      const auto holdEnd = std::chrono::steady_clock::now() + 140ms;
+      pump.until([&holdEnd] { return std::chrono::steady_clock::now() >= holdEnd; });
+      TEST_CHECK(localSession.snapshot().generation == genBefore && !entry(localSession, "visible.txt").hidden);
+      localSession.setUpdatesDeferred(false);
+      pump.until([&] {
+        return localSession.snapshot().status == DirectoryStatus::Ready && entry(localSession, "visible.txt").hidden;
+      });
+    }
+
+    // Local inotify rescan on a non-automount network mount keeps the directory stamp synchronized across probes.
+    {
+      Fixture netFixture;
+      netFixture.write("seed.txt", "123");
+      DirectorySession netSession;
+      netSession.setProbePolicy({
+          .networkCheck = [](const std::string&) { return true; },
+          .minInterval = 30ms,
+          .maxInterval = 60ms,
+          .skipLocalMonitor = false,
+          .onProbe = {},
+      });
+      netSession.open(netFixture.location());
+      ready(pump, netSession);
+      pump.until([&] { return !netSession.snapshot().metadataLoading; });
+      netSession.setPollingActive(true);
+      netFixture.write("local-edit.txt", "ok");
+      pump.until([&] { return hasEntry(netSession, "local-edit.txt") && !netSession.snapshot().metadataLoading; });
+      const auto settledGen = netSession.snapshot().generation;
+      const auto quietEnd = std::chrono::steady_clock::now() + 140ms;
+      pump.until([&quietEnd] { return std::chrono::steady_clock::now() >= quietEnd; });
+      TEST_CHECK(netSession.snapshot().generation == settledGen);
+    }
+  }
 } // namespace
 
 int main() {
@@ -1286,6 +1589,8 @@ int main() {
     testNativeMatchesGio(pump);
     testNativeUnsupportedFallsBack(pump);
     testNetworkFilesystem();
+    testFocusedStampPollingAndIdentityPreservation(pump);
+    testVisiblePollingDeferralAndInPlaceEdits(pump);
     testSlowLinkTarget(pump);
     testDeferredSniffing(pump);
     testBrowseCatalogue(pump);

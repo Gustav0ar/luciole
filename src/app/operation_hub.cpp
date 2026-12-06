@@ -47,6 +47,112 @@ namespace {
     }
     std::unreachable();
   }
+
+  std::vector<luciole::Location> mutatedLocations(const OperationJob& job) {
+    std::vector<luciole::Location> locations;
+    const auto add = [&](const std::optional<luciole::Location>& location) {
+      if (location) {
+        locations.push_back(*location);
+      }
+    };
+    switch (job.kind()) {
+    case JobKind::Create: {
+      const auto& snapshot = job.service<luciole::CreateService>().snapshot();
+      if (snapshot.destination) {
+        locations.push_back(*snapshot.destination);
+      } else {
+        add(snapshot.parent);
+      }
+      break;
+    }
+    case JobKind::Rename: {
+      const auto& snapshot = job.service<luciole::RenameService>().snapshot();
+      add(snapshot.source);
+      add(snapshot.destination);
+      break;
+    }
+    case JobKind::BatchRename: {
+      const auto& snapshot = job.service<luciole::BatchRenameService>().snapshot();
+      if (snapshot.results) {
+        for (const auto& result : *snapshot.results) {
+          if (result.outcome == luciole::BatchRenameOutcome::Renamed
+              || result.outcome == luciole::BatchRenameOutcome::NeedsAttention
+              || result.outcome == luciole::BatchRenameOutcome::Unconfirmed) {
+            locations.push_back(result.source);
+            add(result.actual);
+          }
+        }
+      }
+      if (locations.empty()) {
+        add(snapshot.parent);
+      }
+      break;
+    }
+    case JobKind::Trash: {
+      const auto& snapshot = job.service<luciole::TrashService>().snapshot();
+      bool changedTrash = false;
+      for (const auto& result : snapshot.results) {
+        if (result.outcome == luciole::TrashOutcome::Trashed || result.outcome == luciole::TrashOutcome::Restored) {
+          locations.push_back(result.source);
+          changedTrash = true;
+        }
+      }
+      if (changedTrash) {
+        locations.push_back(luciole::Location::trash());
+      }
+      break;
+    }
+    case JobKind::EmptyTrash: {
+      const auto& snapshot = job.service<luciole::EmptyTrashService>().snapshot();
+      bool changed = false;
+      for (const auto& result : snapshot.results) {
+        if (result.outcome == luciole::EmptyTrashOutcome::Deleted
+            || result.outcome == luciole::EmptyTrashOutcome::Unconfirmed) {
+          locations.push_back(result.location);
+          changed = true;
+        }
+      }
+      if (changed && !snapshot.outsideTrash) {
+        locations.push_back(luciole::Location::trash());
+      }
+      break;
+    }
+    case JobKind::Permission: {
+      const auto& service = job.service<luciole::PermissionService>();
+      const auto& snapshot = service.snapshot();
+      if (snapshot.results) {
+        for (const auto& result : *snapshot.results) {
+          if (result.outcome == luciole::PermissionOutcome::Changed
+              || result.outcome == luciole::PermissionOutcome::Partial) {
+            locations.push_back(result.location);
+          }
+        }
+      } else if (snapshot.applied) {
+        if (const auto target = service.targetLocation()) {
+          locations.push_back(*target);
+        }
+      }
+      break;
+    }
+    case JobKind::Transfer:
+    case JobKind::Restore:
+    case JobKind::Archive:
+      break;
+    }
+    return locations;
+  }
+
+  std::vector<luciole::Location> transferMutatedLocations(const std::vector<luciole::TransferResult>& results) {
+    std::vector<luciole::Location> locations;
+    locations.reserve(results.size() * 2);
+    for (const auto& result : results) {
+      locations.push_back(result.source);
+      if (result.destination) {
+        locations.push_back(*result.destination);
+      }
+    }
+    return locations;
+  }
 } // namespace
 
 OperationJob::OperationJob(luciole::JobId id, Service service) : m_id(id), m_service(std::move(service)) {}
@@ -204,6 +310,7 @@ void OperationHub::changed(OperationJob& job) {
     }
   }
   bool finished = false;
+  bool mutated = false;
   if (job.running()) {
     std::erase_if(m_finishedActivities, [&](const auto& item) { return item.id == job.id(); });
     job.m_running = true;
@@ -211,7 +318,8 @@ void OperationHub::changed(OperationJob& job) {
     job.m_resultTaken = false;
   } else if (std::exchange(job.m_running, false)) {
     finished = true;
-    if (job.m_mutationStarted
+    mutated = std::exchange(job.m_mutationStarted, false);
+    if (mutated
         && (job.kind() == JobKind::Rename
             || job.kind() == JobKind::BatchRename
             || job.kind() == JobKind::Create
@@ -219,7 +327,6 @@ void OperationHub::changed(OperationJob& job) {
             || job.kind() == JobKind::Trash)) {
       recordHistory(job);
     }
-    job.m_mutationStarted = false;
     if (auto activity = jobActivity(job, true); activity && activity->finished) {
       std::erase_if(m_finishedActivities, [&](const auto& item) { return item.id == job.id(); });
       m_finishedActivities.push_front(std::move(*activity));
@@ -233,18 +340,37 @@ void OperationHub::changed(OperationJob& job) {
   }
   notify(m_routing.owner(job.id()), job);
   notifyActivity();
-  if (finished && job.kind() == JobKind::Transfer) {
-    for (const auto& [page, owner] : m_owners) {
-      (void)page;
-      owner->transfersFinished(job.service<luciole::TransferService>().results());
+  const auto finishTransfer = [&](const std::vector<luciole::TransferResult>& results,
+                                  std::optional<luciole::TabId> skip = std::nullopt, bool includeTrash = false) {
+    if (results.empty()) {
+      return;
     }
-  }
-  if (finished && job.kind() == JobKind::Restore) {
-    const auto effects = job.service<luciole::RestoreService>().transferResults();
-    for (const auto& [page, owner] : m_owners) {
-      if (page != m_routing.owner(job.id())) {
-        owner->transfersFinished(effects);
+    const std::vector<std::pair<luciole::TabId, Owner*>> owners(m_owners.begin(), m_owners.end());
+    for (const auto& [page, owner] : owners) {
+      if (skip && page == *skip) {
+        continue;
       }
+      const auto current = m_owners.find(page);
+      if (current != m_owners.end() && current->second == owner) {
+        owner->transfersFinished(results);
+      }
+    }
+    auto locations = transferMutatedLocations(results);
+    if (includeTrash) {
+      locations.push_back(luciole::Location::trash());
+    }
+    resolveNativeAliases(locations, false, false);
+  };
+  if (finished && job.kind() == JobKind::Transfer) {
+    finishTransfer(job.service<luciole::TransferService>().results());
+  } else if (finished && job.kind() == JobKind::Restore) {
+    finishTransfer(job.service<luciole::RestoreService>().transferResults(), m_routing.owner(job.id()), true);
+  } else if (finished && mutated && job.kind() == JobKind::Archive) {
+    finishTransfer(job.service<luciole::ArchiveService>().results());
+  } else if (finished && mutated) {
+    const auto locations = mutatedLocations(job);
+    if (!locations.empty()) {
+      notifyLocationsChanged(locations, job.kind() == JobKind::Permission);
     }
   }
 }
@@ -744,6 +870,50 @@ bool OperationHub::resumeActivity(luciole::JobId id) {
 void OperationHub::clearFinishedActivities() {
   m_finishedActivities.clear();
   notifyActivity();
+}
+
+void OperationHub::notifyLocationsChanged(
+    std::span<const luciole::Location> locations, bool metadataOnly, bool includeMonitored
+) {
+  if (locations.empty()) {
+    return;
+  }
+  const std::vector<std::pair<luciole::TabId, Owner*>> owners(m_owners.begin(), m_owners.end());
+  for (const auto& [page, owner] : owners) {
+    const auto current = m_owners.find(page);
+    if (current != m_owners.end() && current->second == owner) {
+      owner->locationsChanged(locations, metadataOnly, includeMonitored);
+    }
+  }
+  resolveNativeAliases(locations, metadataOnly, includeMonitored);
+}
+
+void OperationHub::resolveNativeAliases(
+    std::span<const luciole::Location> locations, bool metadataOnly, bool includeMonitored
+) {
+  if (m_owners.empty()
+      || (!includeMonitored
+          && std::ranges::none_of(m_owners, [](const auto& item) { return item.second->wantsNativeAliases(); }))
+      || std::ranges::none_of(locations, [](const luciole::Location& loc) { return loc.nativePath().has_value(); })) {
+    return;
+  }
+  auto original = std::make_shared<const std::vector<luciole::Location>>(locations.begin(), locations.end());
+  luciole::runJob<std::vector<luciole::NativeMutationAlias>>(
+      [original, metadataOnly] { return luciole::resolveNativeMutationAliases(*original, metadataOnly); },
+      [this, lifetime = std::weak_ptr(m_lifetime), original, metadataOnly,
+       includeMonitored](luciole::JobResult<std::vector<luciole::NativeMutationAlias>> result) {
+        if (lifetime.expired() || !result || result->empty()) {
+          return;
+        }
+        const std::vector<std::pair<luciole::TabId, Owner*>> owners(m_owners.begin(), m_owners.end());
+        for (const auto& [page, owner] : owners) {
+          const auto current = m_owners.find(page);
+          if (current != m_owners.end() && current->second == owner) {
+            owner->aliasesChanged(*original, *result, metadataOnly, includeMonitored);
+          }
+        }
+      }
+  );
 }
 
 void OperationHub::notifyActivity() {

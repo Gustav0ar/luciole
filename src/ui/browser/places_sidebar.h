@@ -2,6 +2,7 @@
 
 #include "browser/places.h"
 #include "fs/drive_monitor.h"
+#include "fs/transfer_types.h"
 #include "ui/controls/button.h"
 #include "ui/controls/scroll_view.h"
 
@@ -9,6 +10,7 @@ class Box;
 class ProgressBar;
 
 namespace luciole {
+  class DirectorySession;
   class SidebarTreeView;
   // The action name for removing a drive this way: "Safely Remove", "Eject" or "Unmount"; empty for None.
   std::string driveRemovalLabel(DriveRemoval removal);
@@ -27,6 +29,14 @@ namespace luciole {
     void setChangedCallback(std::function<void()> callback) { m_changed = std::move(callback); }
     void invalidate();
     void releaseLocation(const Location& root);
+    void setPollingActive(bool active);
+    void setUpdatesDeferred(bool deferred);
+    bool hasUnmonitoredNative() const;
+    void notifyLocationsChanged(
+        const std::function<LocationImpact(const Location&, const DirectorySession&)>& impact, bool visible,
+        bool metadataOnly = false, bool includeMonitored = false
+    );
+    void refreshIfStale();
     // Updates drive usage bars from the monitor without rebuilding the list.
     void updateDriveUsage();
     void sync(std::optional<Location> current);
@@ -103,6 +113,7 @@ namespace luciole {
     DriveMonitor& m_drives;
     SidebarTreeView* m_tree = nullptr;
     bool m_treeEnabled = false, m_showHidden = false, m_showDrives = true, m_showNetwork = true;
+    bool m_pollingActive = false, m_updatesDeferred = false;
     // Off until the owner knows GVfs serves recent://.
     bool m_showRecent = false;
     std::function<void()> m_changed;

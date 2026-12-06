@@ -1,5 +1,6 @@
 #include "app/page/folder_icon_controller.h"
 
+#include "app/operation_hub.h"
 #include "app/page/active_popup.h"
 #include "app/page/dialog_dropdown.h"
 #include "app/page/page_context.h"
@@ -14,6 +15,8 @@
 #include "ui/controls/icon_picker.h"
 #include "ui/dialogs/dialog_chrome.h"
 #include "wayland/wayland_seat.h"
+
+#include <array>
 
 namespace {
   bool eligibleFolder(const luciole::Location& folder) { return folder.nativePath().has_value() && !folder.isTrash(); }
@@ -134,7 +137,7 @@ void FolderIconController::finishWrite(const WriteResult& result) {
   } else {
     m_page.dismissPopup();
   }
-  m_page.browser().refresh();
+  m_page.jobs().notifyLocationsChanged(std::array{folder}, true, true);
   if (m_onChanged) {
     m_onChanged(folder);
   }

@@ -3,6 +3,7 @@
 #include "fs/directory_entries.h"
 #include "fs/file_error.h"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -47,9 +48,35 @@ namespace luciole {
     DirectorySession(DirectorySession&&) = delete;
     DirectorySession& operator=(DirectorySession&&) = delete;
 
+    // Optional test hooks: override network classification, probe interval bounds, probe counter, or local inotify.
+    struct ProbePolicy {
+      std::function<bool(const std::string& path)> networkCheck;
+      std::chrono::milliseconds minInterval = std::chrono::seconds(1);
+      std::chrono::milliseconds maxInterval = std::chrono::seconds(5);
+      bool skipLocalMonitor = false;
+      std::function<void()> onProbe;
+    };
+
     void open(const Location& location);
     void refresh();
+    // Silent refresh for an already-ready folder: keeps current entries visible during the scan,
+    // preserves IDs for entries whose file identity matches, and skips publication if unchanged.
+    // Set invalidateCatalogueFacts for metadata-only mutations (e.g. permissions) on large catalogues.
+    void revalidate(bool invalidateCatalogueFacts = false);
+    // Incrementally updates specific direct child names when possible; falls back to revalidate() if needed.
+    void revalidateChildren(std::vector<std::string> names, bool invalidateMetadata = false);
     void cancel();
+    // True when a live OS or provider monitor reports changes without periodic checks.
+    bool monitored() const;
+    // Cached native folder device and inode, for symlink and bind-mount alias matching.
+    std::optional<FolderIdentity> folderIdentity() const;
+    // Enables periodic stamp and visible-child polling on unmonitored folders while visible.
+    void setPollingActive(bool active);
+    // Defers live background publications during active drags or open context menus so rows do not shift mid-gesture.
+    void setUpdatesDeferred(bool deferred);
+    // Bounds in-place child edit probing on network folders to currently visible/selected entry IDs.
+    void setVisibleEntries(std::vector<std::uint64_t> ids);
+    void setProbePolicy(ProbePolicy policy);
     // Ordinary native browsing can retain names/kinds and query a bounded row working set.
     // Changes restart an open listing, retaining the ordinary monitored ID contract.
     void setCatalogueEnabled(bool enabled);

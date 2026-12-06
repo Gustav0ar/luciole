@@ -77,6 +77,8 @@ namespace luciole {
     bool collecting() const;
     std::size_t total() const;
     const PermissionSnapshot& snapshot() const;
+    // Target location for single-item permission or ACL edits (nullopt for bulk edits).
+    std::optional<Location> targetLocation() const;
     void setChangedCallback(std::function<void()> callback);
 
   private:

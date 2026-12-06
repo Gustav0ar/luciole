@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -112,8 +113,16 @@ public:
   public:
     // A job this page owns changed, or the page just took it over.
     virtual void jobChanged(OperationJob& job) = 0;
-    // All pages observe completed transfers, including providers without directory monitors.
+    // All pages observe completed mutations, including unmonitored and network folders.
     virtual void transfersFinished(const std::vector<luciole::TransferResult>& results) = 0;
+    virtual void locationsChanged(
+        std::span<const luciole::Location> /*locations*/, bool /*metadataOnly*/, bool /*includeMonitored*/
+    ) {}
+    virtual void aliasesChanged(
+        std::span<const luciole::Location> /*originalLocations*/,
+        std::span<const luciole::NativeMutationAlias> /*aliases*/, bool /*metadataOnly*/, bool /*includeMonitored*/
+    ) {}
+    virtual bool wantsNativeAliases() const { return false; }
     virtual void activityChanged() {}
     virtual void leaveDrive(const luciole::Location&) {}
     virtual bool driveReadersBusy(const luciole::Location&) const { return false; }
@@ -189,11 +198,16 @@ public:
   bool pauseActivity(luciole::JobId id);
   bool resumeActivity(luciole::JobId id);
   void clearFinishedActivities();
+  // Broadcasts non-job mutations (such as folder icon edits) to all attached pages.
+  void notifyLocationsChanged(
+      std::span<const luciole::Location> locations, bool metadataOnly = false, bool includeMonitored = false
+  );
 
 private:
   std::shared_ptr<OperationJob> add(luciole::TabId page, OperationJob::Service service, JobScope scope);
   void changed(OperationJob& job);
   void notify(luciole::TabId page, OperationJob& job);
+  void resolveNativeAliases(std::span<const luciole::Location> locations, bool metadataOnly, bool includeMonitored);
   bool retained(const OperationJob& job) const;
   bool hasHistory() const;
   void recordHistory(OperationJob& job);
@@ -231,6 +245,11 @@ public:
   }
   void follow(const OperationJob& job) { m_hub.follow(job); }
   void leaveDrive(const luciole::Location& root) { m_hub.leaveDrive(root); }
+  void notifyLocationsChanged(
+      std::span<const luciole::Location> locations, bool metadataOnly = false, bool includeMonitored = false
+  ) {
+    m_hub.notifyLocationsChanged(locations, metadataOnly, includeMonitored);
+  }
   void prepareDriveRemoval(const luciole::Location& root, std::function<void(std::optional<luciole::FileError>)> done) {
     m_hub.prepareDriveRemoval(root, std::move(done));
   }

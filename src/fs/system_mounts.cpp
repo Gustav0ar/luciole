@@ -644,13 +644,19 @@ luciole::mergeMountConfiguration(std::vector<MountConfiguration> result, std::sp
   return result;
 }
 
-luciole::Fd luciole::openSystemMount(const Location& location, const CancelToken& token, bool followFinal) {
+luciole::OpenedSystemMount
+luciole::openSystemMountWithConfig(const Location& location, const CancelToken& token, bool followFinal) {
   discoverSystemMountsOnce(token);
-  const auto config = resolveAutomountFor(location, configuredSystemMounts(), followFinal);
+  auto config = resolveAutomountFor(location, configuredSystemMounts(), followFinal);
   if (!config) {
     return {};
   }
-  return openConfiguredAutomount(*config, token);
+  auto root = openConfiguredAutomount(*config, token);
+  return {.root = std::move(root), .configuration = std::move(config)};
+}
+
+luciole::Fd luciole::openSystemMount(const Location& location, const CancelToken& token, bool followFinal) {
+  return openSystemMountWithConfig(location, token, followFinal).root;
 }
 
 std::vector<luciole::Fd>

@@ -20,6 +20,16 @@ namespace luciole {
     void sync(std::optional<Location> current, bool showHidden);
     void prepare();
     void releaseLocation(const Location& root) { m_tree.releaseLocation(root); }
+    void setPollingActive(bool active) { m_tree.setPollingActive(active); }
+    void setUpdatesDeferred(bool deferred) { m_tree.setUpdatesDeferred(deferred); }
+    bool hasUnmonitoredNative() const { return m_tree.hasUnmonitoredNative(); }
+    void notifyLocationsChanged(
+        const std::function<LocationImpact(const Location&, const DirectorySession&)>& impact, bool visible,
+        bool metadataOnly = false, bool includeMonitored = false
+    ) {
+      m_tree.notifyLocationsChanged(impact, visible, metadataOnly, includeMonitored);
+    }
+    void refreshIfStale() { m_tree.refreshStale(); }
     InputArea* focusArea(const Location& location);
     std::optional<Bookmark> folderAt(float x, float y) const;
     std::optional<LayoutRect> folderRect(const Location& location) const;

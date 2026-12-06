@@ -73,6 +73,7 @@ class WorkspaceApplication {
     // A left press on empty tab strip, until it becomes a window move.
     WindowMoveGesture stripMove;
     bool tabDrag = false, resizing = false, closed = false;
+    bool visibleOnOutput = true;
     bool decorated = false;
     bool stripVisible = true;
     bool tabsHidden = false;
@@ -175,6 +176,8 @@ private:
   void syncTooltip(Host& host);
   // The window dispatcher's focus moved: the pages hear it and the pane that holds it becomes the active one.
   void focusChanged(Host& host, InputArea* focused);
+  static bool windowVisible(const Host& host);
+  void syncHostVisibility(Host& host);
   void prepare(Host& host);
   // Points SVG icons of a theme that follows the color scheme at the current palette; true when that changed
   // what they draw.

@@ -233,6 +233,50 @@ namespace {
     }
     drain();
   }
+  void expandedBranchIncrementalPatch(const fs::path& root) {
+    const auto dir = root / "branch-live";
+    fs::create_directories(dir / "sub");
+    {
+      std::ofstream(dir / "sub" / "item.txt") << "one";
+      std::ofstream(dir / "sub" / "keep.txt") << "keep";
+    }
+    luciole::BrowserController browser({}, false);
+    browser.open(luciole::Location::fromPath(dir.native()));
+    ready(browser);
+    browser.setExpandableFolders(true);
+    auto& model = browser.model();
+    const auto sub = find(model, dir / "sub");
+    TEST_CHECK(sub && browser.toggleFolder(sub));
+    wait([&] { return !browser.treeRow(sub).loading; });
+    const auto itemId = find(model, dir / "sub" / "item.txt");
+    const auto initialCount = model.rows().size();
+    TEST_CHECK(itemId && initialCount == 3);
+    // Feeding mixed root and tree-branch IDs filters out child branch IDs while keeping root visible entries.
+    browser.setVisibleEntries({sub, itemId});
+
+    // Modifying a file in an expanded branch must update it in-place without duplicating the row.
+    {
+      std::ofstream out(dir / "sub" / "item.txt", std::ios::binary | std::ios::app);
+      out << "-updated";
+    }
+    wait([&] {
+      const auto* entry = model.entry(itemId);
+      return entry != nullptr && entry->size == 11;
+    });
+    TEST_CHECK(model.rows().size() == initialCount);
+
+    // Deleting a file in an expanded branch must remove its row cleanly.
+    fs::remove(dir / "sub" / "item.txt");
+    wait([&] { return find(model, dir / "sub" / "item.txt") == 0; });
+    TEST_CHECK(model.rows().size() == initialCount - 1);
+
+    // Creating a file in an expanded branch must insert it under the branch parent.
+    std::ofstream(dir / "sub" / "added.txt") << "new";
+    wait([&] { return find(model, dir / "sub" / "added.txt") != 0; });
+    const auto addedId = find(model, dir / "sub" / "added.txt");
+    TEST_CHECK(model.treeParent(addedId) == sub && model.rows().size() == initialCount);
+  }
+
   void providerShortcuts(const fs::path& root) {
     luciole::DirectoryModel model;
     luciole::DirectoryTree tree(model, true);
@@ -293,6 +337,7 @@ int main() {
   TEST_CHECK(temporary);
   const fs::path root(temporary.get());
   details(root);
+  expandedBranchIncrementalPatch(root);
   boundsAndSidebar(root);
   providerShortcuts(root);
   settings(root);

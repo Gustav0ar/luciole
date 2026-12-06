@@ -23,6 +23,8 @@ struct luciole::DirectoryTree::Node {
   std::shared_ptr<Ids> ids;
   DirectorySession session;
   bool started = false;
+  bool stale = false;
+  bool staleMetadata = false;
   Node(DirectoryEntry value, std::shared_ptr<EntryId> next)
       : entry(std::move(value)), ids(std::make_shared<Ids>(Ids{{}, std::move(next)})),
         session(maxChildren, [ids = ids](const DirectoryEntry& child) { return ids->resolve(child); }) {}
@@ -129,11 +131,14 @@ bool luciole::DirectoryTree::expand(EntryId id) {
   }
   m_rejected.reset();
   auto node = std::make_unique<Node>(entry, m_nextId);
+  node->session.setUpdatesDeferred(m_updatesDeferred);
   node->session.setChangedCallback([this] {
+    syncBranchPolling();
     publish();
     pump();
   });
   m_nodes.emplace(id, std::move(node));
+  syncBranchPolling();
   publish();
   pump();
   return true;
@@ -160,6 +165,7 @@ bool luciole::DirectoryTree::collapse(EntryId id) {
     }
   }
   m_rejected.reset();
+  syncBranchPolling();
   publish();
   if (focused) {
     m_model.setFocus(id);
@@ -193,13 +199,102 @@ void luciole::DirectoryTree::refresh() {
     node->session.setChangedCallback({});
     node->session.cancel();
     node->started = false;
+    node->stale = false;
+    node->staleMetadata = false;
     node->session.setChangedCallback([this] {
+      syncBranchPolling();
       publish();
       pump();
     });
   }
+  syncBranchPolling();
   publish();
   pump();
+}
+
+void luciole::DirectoryTree::syncBranchPolling() {
+  std::size_t active = 0;
+  for (auto& [id, node] : m_nodes) {
+    (void)id;
+    if (node->session.monitored()) {
+      node->session.setPollingActive(false);
+      continue;
+    }
+    const bool poll = m_pollingActive && active < kMaxPolledBranches;
+    if (poll) {
+      ++active;
+    }
+    node->session.setPollingActive(poll);
+  }
+}
+
+void luciole::DirectoryTree::setPollingActive(bool active) {
+  if (m_pollingActive == active) {
+    return;
+  }
+  m_pollingActive = active;
+  syncBranchPolling();
+}
+
+bool luciole::DirectoryTree::hasUnmonitoredNative() const {
+  return std::ranges::any_of(m_nodes, [](const auto& pair) {
+    const auto& node = *pair.second;
+    const auto& location = node.session.snapshot().location;
+    return node.started && location && location->isNative() && !node.session.monitored();
+  });
+}
+
+void luciole::DirectoryTree::setUpdatesDeferred(bool deferred) {
+  if (m_updatesDeferred == deferred) {
+    return;
+  }
+  m_updatesDeferred = deferred;
+  for (auto& [id, node] : m_nodes) {
+    (void)id;
+    node->session.setUpdatesDeferred(deferred);
+  }
+}
+
+void luciole::DirectoryTree::notifyLocationsChanged(
+    const std::function<LocationImpact(const Location&, const DirectorySession&)>& impact, bool visible,
+    bool metadataOnly, bool includeMonitored
+) {
+  for (auto& [id, node] : m_nodes) {
+    (void)id;
+    if (!node->started) {
+      continue;
+    }
+    const auto& location = node->session.snapshot().location;
+    if (!location || (!includeMonitored && node->session.monitored())) {
+      continue;
+    }
+    const auto result = impact(*location, node->session);
+    if (!result.affected) {
+      continue;
+    }
+    if (visible) {
+      node->stale = false;
+      node->staleMetadata = false;
+      if (!result.fullRefresh && !result.directChildren.empty()) {
+        node->session.revalidateChildren(result.directChildren, metadataOnly);
+      } else {
+        node->session.revalidate(metadataOnly);
+      }
+    } else {
+      node->stale = true;
+      node->staleMetadata = node->staleMetadata || metadataOnly;
+    }
+  }
+}
+
+void luciole::DirectoryTree::refreshStale() {
+  for (auto& [id, node] : m_nodes) {
+    (void)id;
+    const bool metadata = std::exchange(node->staleMetadata, false);
+    if (std::exchange(node->stale, false) && node->started) {
+      node->session.revalidate(metadata);
+    }
+  }
 }
 void luciole::DirectoryTree::publish() {
   auto snapshot = m_root;

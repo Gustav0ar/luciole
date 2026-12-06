@@ -994,7 +994,12 @@ luciole::WindowId WorkspaceApplication::newWindow(std::unique_ptr<FileChooserSes
         page->configurationChanged();
       }
     }
+    syncHostVisibility(*raw);
     raw->surface.requestLayout();
+  });
+  host->surface.setOutputChangedCallback([this, raw](wl_output* output) {
+    raw->visibleOnOutput = output != nullptr;
+    syncHostVisibility(*raw);
   });
   host->dispatcher.setCursorShapeCallback([this](auto serial, auto shape) {
     m_connection.extension<luciole::DesktopIntegration>().setCursorShape(serial, shape);
@@ -2114,6 +2119,23 @@ void WorkspaceApplication::focusChanged(Host& host, InputArea* focused) {
   }
 }
 
+bool WorkspaceApplication::windowVisible(const Host& host) {
+  return !host.closed && host.surface.isRunning() && host.visibleOnOutput;
+}
+
+void WorkspaceApplication::syncHostVisibility(Host& host) {
+  const bool visible = windowVisible(host);
+  const auto window = m_model.windows().find(host.id);
+  auto* page =
+      window != m_model.windows().end() && window->second.active ? m_pages.at(window->second.active).get() : nullptr;
+  for (auto tab : host.mounted) {
+    m_pages.at(tab)->windowVisibilityChanged(visible);
+  }
+  if (page && !std::ranges::contains(host.mounted, window->second.active)) {
+    page->windowVisibilityChanged(visible);
+  }
+}
+
 void WorkspaceApplication::prepare(Host& host) {
   if (host.closed
       || !host.surface.isRunning()
@@ -2250,6 +2272,7 @@ void WorkspaceApplication::prepare(Host& host) {
     page.root()->setParticipatesInLayout(false);
     page.root()->setZIndex(tab == window.active ? 10 : 0);
   }
+  syncHostVisibility(host);
   const bool dragging = std::ranges::any_of(host.mounted, [this](auto tab) { return m_pages.at(tab)->dragging(); });
   for (const auto& [tab, button] : host.buttons) {
     const bool selected =

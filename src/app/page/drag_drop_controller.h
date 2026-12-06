@@ -49,6 +49,8 @@ public:
 
   // True while a file or place drag runs.
   bool dragging() const { return m_drag.has_value(); }
+  // True while an external drag is hovering over this page.
+  bool externalDragging() const { return m_externalDraggingHere; }
   // True while the compositor runs the file drag.
   bool systemDrag() const { return m_systemDrag; }
 

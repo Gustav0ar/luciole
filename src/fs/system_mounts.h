@@ -112,6 +112,12 @@ namespace luciole {
   // Worker-only. Triggers and verifies the system automount and returns an open descriptor on its root so idle expiry
   // cannot unmount it while the caller runs. Returns an invalid Fd when location is not inside a configured automount.
   // When followFinal is false, a final symlink component is not followed.
+  struct OpenedSystemMount {
+    Fd root;
+    std::optional<MountConfiguration> configuration;
+  };
+  OpenedSystemMount
+  openSystemMountWithConfig(const Location& location, const CancelToken& token, bool followFinal = true);
   Fd openSystemMount(const Location& location, const CancelToken& token, bool followFinal = true);
   // Worker-only. Opens and verifies each distinct configured automount referenced by locations.
   std::vector<Fd>

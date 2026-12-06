@@ -1,7 +1,9 @@
 #include "app/job_activity.h"
 #include "app/operation_hub.h"
 #include "event_loop/glib_poll_source.h"
+#include "fs/directory_session.h"
 #include "fs/gio_interop.h"
+#include "fs/gio_ptr.h"
 #include "fs/posix_fd.h"
 #include "operations/copy_receipt.h"
 #include "operations/transfer_pacing.h"
@@ -1677,6 +1679,147 @@ namespace {
     TEST_CHECK(!fs::exists(fixture.root / "before.txt") && fs::exists(fixture.root / "after.txt"));
     TEST_CHECK(workspace.hub.canUndo());
   }
+
+  void mutationLocationBroadcasts(Pump& pump) {
+    struct Observer final : OperationHub::Owner {
+      std::vector<luciole::Location> locations;
+      std::vector<luciole::TransferResult> transfers;
+      std::vector<luciole::Location> aliasOriginals;
+      std::vector<luciole::NativeMutationAlias> aliases;
+      unsigned locationBroadcasts = 0;
+      unsigned aliasBroadcasts = 0;
+      unsigned transferBroadcasts = 0;
+      bool lastMetadataOnly = false;
+      bool lastIncludeMonitored = false;
+      bool wantAliases = false;
+      void jobChanged(OperationJob&) override {}
+      void transfersFinished(const std::vector<luciole::TransferResult>& results) override {
+        transfers = results;
+        ++transferBroadcasts;
+      }
+      void
+      locationsChanged(std::span<const luciole::Location> changed, bool metadataOnly, bool includeMonitored) override {
+        locations.assign(changed.begin(), changed.end());
+        lastMetadataOnly = metadataOnly;
+        lastIncludeMonitored = includeMonitored;
+        ++locationBroadcasts;
+      }
+      void aliasesChanged(
+          std::span<const luciole::Location> originalLocations, std::span<const luciole::NativeMutationAlias> resolved,
+          bool metadataOnly, bool includeMonitored
+      ) override {
+        aliasOriginals.assign(originalLocations.begin(), originalLocations.end());
+        aliases.assign(resolved.begin(), resolved.end());
+        lastMetadataOnly = metadataOnly;
+        lastIncludeMonitored = includeMonitored;
+        ++aliasBroadcasts;
+      }
+      bool wantsNativeAliases() const override { return wantAliases; }
+    } observer;
+    Fixture fixture;
+    const auto rootLocation = luciole::Location::fromPath(fixture.root.native());
+    Workspace workspace;
+    const auto other = workspace.model.addTab(workspace.model.addWindow());
+    workspace.hub.attach(other, observer);
+
+    // Read-only preparation that never mutates must not broadcast.
+    {
+      const auto job = workspace.hub.create<luciole::CreateService>(workspace.page);
+      auto& service = job->service<luciole::CreateService>();
+      TEST_CHECK(service.prepare(rootLocation, luciole::CreateKind::Folder));
+      pump.until([&] { return !service.busy(); });
+      service.cancel();
+      workspace.hub.update(workspace.window);
+      TEST_CHECK(observer.locationBroadcasts == 0);
+    }
+
+    // Creating a folder broadcasts its parent and destination to other pages with direct-child precision.
+    {
+      const auto job = workspace.hub.create<luciole::CreateService>(workspace.page);
+      auto& service = job->service<luciole::CreateService>();
+      TEST_CHECK(service.prepare(rootLocation, luciole::CreateKind::Folder));
+      pump.until([&] { return !service.busy(); });
+      TEST_CHECK(service.create("created-dir"));
+      pump.until([&] { return !service.busy(); });
+      TEST_CHECK(observer.locationBroadcasts == 1 && !observer.lastMetadataOnly);
+      const auto impact = luciole::locationsImpactOnLocation(observer.locations, rootLocation);
+      TEST_CHECK(
+          impact.affected && !impact.fullRefresh && impact.directChildren == std::vector<std::string>{"created-dir"}
+      );
+      TEST_CHECK(!luciole::locationsAffectLocation(observer.locations, fixture.at("unrelated")));
+    }
+
+    // Renaming broadcasts source and destination to other pages.
+    {
+      const auto job = workspace.hub.create<luciole::RenameService>(workspace.page);
+      auto& service = job->service<luciole::RenameService>();
+      TEST_CHECK(service.prepare(fixture.at("created-dir")));
+      pump.until([&] { return !service.busy(); });
+      TEST_CHECK(observer.locationBroadcasts == 1);
+      TEST_CHECK(service.rename("renamed-dir"));
+      pump.until([&] { return !service.busy(); });
+      TEST_CHECK(observer.locationBroadcasts == 2);
+      const auto impact = luciole::locationsImpactOnLocation(observer.locations, rootLocation);
+      TEST_CHECK(
+          impact.affected
+          && !impact.fullRefresh
+          && std::ranges::contains(impact.directChildren, "created-dir")
+          && std::ranges::contains(impact.directChildren, "renamed-dir")
+      );
+      TEST_CHECK(luciole::locationsAffectLocation(observer.locations, fixture.at("renamed-dir")));
+    }
+
+    // Permission mutations broadcast metadataOnly = true so views can refresh facts without dropping rows.
+    {
+      fixture.write("perm.txt");
+      const auto job = workspace.hub.create<luciole::PermissionService>(workspace.page);
+      auto& service = job->service<luciole::PermissionService>();
+      TEST_CHECK(service.prepare(fixture.at("perm.txt")));
+      pump.until([&] { return !service.busy(); });
+      TEST_CHECK(service.snapshot().info.has_value());
+      const std::uint32_t nextMode = (service.snapshot().info->mode & 07777U) == 0600U ? 0640U : 0600U;
+      luciole::PermissionEdit edit;
+      edit.mode = nextMode;
+      TEST_CHECK(service.apply(std::move(edit)));
+      pump.until([&] { return !service.busy(); });
+      TEST_CHECK(observer.locationBroadcasts == 3 && observer.lastMetadataOnly);
+    }
+
+    // When no attached page requests native aliases, local mutations skip alias resolution.
+    TEST_CHECK(observer.aliasBroadcasts == 0);
+
+    // Mutating through a symlinked directory resolves native aliases matching the real folder's cached identity.
+    {
+      observer.wantAliases = true;
+      fs::create_directory(fixture.root / "real-dir");
+      fs::create_directory_symlink(fixture.root / "real-dir", fixture.root / "alias-dir");
+      luciole::DirectorySession realSession;
+      realSession.open(fixture.at("real-dir"));
+      pump.until([&] { return realSession.snapshot().status == luciole::DirectoryStatus::Ready; });
+      TEST_CHECK(realSession.folderIdentity().has_value());
+
+      observer.aliases.clear();
+      const auto job = workspace.hub.create<luciole::CreateService>(workspace.page);
+      auto& service = job->service<luciole::CreateService>();
+      TEST_CHECK(service.prepare(fixture.at("alias-dir"), luciole::CreateKind::EmptyFile));
+      pump.until([&] { return !service.busy(); });
+      TEST_CHECK(service.create("via-link.txt"));
+      pump.until([&] { return !service.busy(); });
+      pump.until([&] {
+        const auto impact = luciole::aliasesImpactOnFolder(observer.aliases, realSession.folderIdentity());
+        return impact.affected
+            && !impact.fullRefresh
+            && impact.directChildren == std::vector<std::string>{"via-link.txt"};
+      });
+    }
+
+    // SMB case-insensitive matching works through locationsAffectLocation too.
+    const std::array smbChanged{luciole::Location::fromUri("smb://nas/Share/Folder/File.txt")};
+    TEST_CHECK(luciole::locationsAffectLocation(smbChanged, luciole::Location::fromUri("smb://NAS/share/folder")));
+    TEST_CHECK(luciole::locationsAffectLocation(smbChanged, luciole::Location::fromUri("smb://nas/share"), true));
+
+    workspace.hub.detach(other);
+  }
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1722,5 +1865,6 @@ int main(int argc, char** argv) {
   copyCleanupReport(pump);
   cancelledPacedTransferCleanup(pump);
   detachedPreparingRenameCommit(pump);
+  mutationLocationBroadcasts(pump);
   pump.until([] { return !luciole::CopyReceipt::cleanupPending() && !luciole::transfer::cleanupPending(); });
 }

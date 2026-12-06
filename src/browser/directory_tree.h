@@ -1,6 +1,7 @@
 #pragma once
 
 #include "browser/directory_model.h"
+#include "fs/transfer_types.h"
 
 #include <map>
 
@@ -24,6 +25,14 @@ namespace luciole {
     bool expand(EntryId id);
     bool collapse(EntryId id);
     void refresh();
+    void setPollingActive(bool active);
+    void setUpdatesDeferred(bool deferred);
+    bool hasUnmonitoredNative() const;
+    void notifyLocationsChanged(
+        const std::function<LocationImpact(const Location&, const DirectorySession&)>& impact, bool visible,
+        bool metadataOnly = false, bool includeMonitored = false
+    );
+    void refreshStale();
     TreeRowInfo row(EntryId id) const;
     void setChangedCallback(std::function<void()> callback) { m_changed = std::move(callback); }
     std::size_t branches() const { return m_nodes.size(); }
@@ -32,12 +41,14 @@ namespace luciole {
     bool busy() const;
 
   private:
+    static constexpr std::size_t kMaxPolledBranches = 3;
     struct Node;
     void publish();
     void pump();
+    void syncBranchPolling();
     bool cycle(const DirectoryEntry& entry) const;
     DirectoryModel& m_model;
-    bool m_foldersOnly = false, m_pumping = false;
+    bool m_foldersOnly = false, m_pumping = false, m_updatesDeferred = false, m_pollingActive = false;
     DirectorySnapshot m_root;
     std::map<EntryId, std::unique_ptr<Node>> m_nodes;
     std::shared_ptr<EntryId> m_nextId = std::make_shared<EntryId>(EntryId{1} << 62);

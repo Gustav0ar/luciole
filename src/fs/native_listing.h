@@ -8,17 +8,34 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/types.h>
 #include <unordered_set>
 #include <vector>
 
 namespace luciole {
+  struct DirectoryStamp {
+    std::optional<std::uint64_t> inode;
+    std::optional<std::uint64_t> nlink;
+    std::optional<ChangeRevision> modified;
+    std::optional<ChangeRevision> changed;
+    std::optional<std::string> etag;
+
+    bool usable() const { return modified.has_value() || changed.has_value() || etag.has_value() || nlink.has_value(); }
+    bool operator==(const DirectoryStamp&) const = default;
+  };
+
+  DirectoryStamp readStatxStamp(const struct statx& info);
+
   struct NativeListing {
     std::vector<DirectoryEntry> entries; // IDs are 0; the session assigns them on the main thread.
     bool unsupported = false;            // Use GIO's enumeration instead; it also reports the folder's errors.
     bool limited = false;                // entryLimit was reached.
     bool network = false;                // True when the folder sits on a mounted network filesystem.
+    // Folder statx metadata captured on the open directory fd even when enumeration falls back to GIO.
+    std::optional<DirectoryStamp> folderStamp;
+    std::optional<FolderIdentity> folderIdentity;
     // Entries whose content type comes from the name although GIO would sniff the contents; see
     // sniffContentType().
     std::vector<std::uint32_t> uncertain;

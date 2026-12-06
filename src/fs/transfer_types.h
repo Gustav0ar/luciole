@@ -1,9 +1,12 @@
 #pragma once
 
 #include "fs/file_error.h"
+#include "fs/file_metadata.h"
 #include "fs/location.h"
 
 #include <optional>
+#include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -44,6 +47,31 @@ namespace luciole {
     bool retryable = false;
     std::optional<Location> destination;
   };
+  struct LocationImpact {
+    bool affected = false;
+    bool fullRefresh = false;
+    std::vector<std::string> directChildren;
+  };
+
+  // Resolved kernel identities for matching direct symlink and bind-mount aliases of mutated native items.
+  struct NativeMutationAlias {
+    std::optional<FolderIdentity> parentIdentity;
+    std::string childName;
+    std::optional<FolderIdentity> itemIdentity;
+  };
+
+  LocationImpact transferImpactOnLocation(
+      const std::vector<TransferResult>& results, const Location& location, bool recursive = false
+  );
+  LocationImpact
+  locationsImpactOnLocation(std::span<const Location> changed, const Location& location, bool recursive = false);
+  LocationImpact aliasesImpactOnFolder(
+      std::span<const NativeMutationAlias> aliases, const std::optional<FolderIdentity>& folderIdentity
+  );
+  // Worker-only. Resolves kernel identities for native locations without triggering automounts.
+  std::vector<NativeMutationAlias>
+  resolveNativeMutationAliases(std::span<const Location> locations, bool followFinalItem = false);
   bool
   transferAffectsLocation(const std::vector<TransferResult>& results, const Location& location, bool recursive = false);
+  bool locationsAffectLocation(std::span<const Location> changed, const Location& location, bool recursive = false);
 } // namespace luciole

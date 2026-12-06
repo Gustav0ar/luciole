@@ -220,6 +220,27 @@ namespace {
   };
 } // namespace
 
+luciole::DirectoryStamp luciole::readStatxStamp(const struct statx& info) {
+  DirectoryStamp stamp;
+  if ((info.stx_mask & STATX_INO) != 0) {
+    stamp.inode = info.stx_ino;
+  }
+  if ((info.stx_mask & STATX_NLINK) != 0) {
+    stamp.nlink = info.stx_nlink;
+  }
+  if ((info.stx_mask & STATX_MTIME) != 0) {
+    stamp.modified = ChangeRevision{
+        .seconds = static_cast<std::uint64_t>(info.stx_mtime.tv_sec), .nanoseconds = info.stx_mtime.tv_nsec
+    };
+  }
+  if ((info.stx_mask & STATX_CTIME) != 0) {
+    stamp.changed = ChangeRevision{
+        .seconds = static_cast<std::uint64_t>(info.stx_ctime.tv_sec), .nanoseconds = info.stx_ctime.tv_nsec
+    };
+  }
+  return stamp;
+}
+
 std::unordered_set<std::string> luciole::readHiddenNames(int folder) {
   std::unordered_set<std::string> names;
   const int fd = ::openat(folder, ".hidden", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -268,6 +289,16 @@ luciole::listNativeFolder(const std::string& path, std::size_t entryLimit, GCanc
     result.unsupported = true;
     return result;
   }
+  struct statx folderStatx{};
+  if (::statx(
+          fd, "", AT_EMPTY_PATH | AT_NO_AUTOMOUNT | AT_STATX_FORCE_SYNC,
+          STATX_INO | STATX_NLINK | STATX_MTIME | STATX_CTIME, &folderStatx
+      )
+      == 0) {
+    result.folderStamp = readStatxStamp(folderStatx);
+  }
+  result.folderIdentity =
+      FolderIdentity{.device = static_cast<std::uint64_t>(folderInfo.st_dev), .inode = folderInfo.st_ino};
   const bool remote = remoteFilesystem(filesystem);
   result.network = networkFilesystem(filesystem, folderInfo.st_dev);
   if (remote && (!catalogue || !result.network)) {

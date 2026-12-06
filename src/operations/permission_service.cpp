@@ -68,6 +68,7 @@ namespace {
 struct luciole::PermissionService::State {
   PermissionSnapshot snapshot;
   std::shared_ptr<PermissionTarget> target;
+  std::optional<Location> targetLocation;
   std::shared_ptr<PermissionBatch> bulk;
   std::atomic<std::size_t> completed{0};
   std::atomic<std::size_t> total{0};
@@ -139,6 +140,7 @@ std::size_t luciole::PermissionService::completed() const { return m_state->comp
 bool luciole::PermissionService::collecting() const { return m_state->collecting.load(); }
 std::size_t luciole::PermissionService::total() const { return m_state->total.load(); }
 const luciole::PermissionSnapshot& luciole::PermissionService::snapshot() const { return m_state->snapshot; }
+std::optional<luciole::Location> luciole::PermissionService::targetLocation() const { return m_state->targetLocation; }
 void luciole::PermissionService::setChangedCallback(std::function<void()> callback) {
   m_state->changed = std::move(callback);
 }
@@ -161,6 +163,7 @@ bool luciole::PermissionService::prepare(std::vector<DirectoryEntry> entries) {
     return false;
   }
   m_state->target.reset();
+  m_state->targetLocation.reset();
   m_state->bulk.reset();
   m_state->completed.store(0);
   m_state->snapshot = {};
@@ -218,6 +221,7 @@ bool luciole::PermissionService::prepareEntry(DirectoryEntry entry, bool capture
     return false;
   }
   m_state->target.reset();
+  m_state->targetLocation = entry.location();
   m_state->bulk.reset();
   m_state->completed.store(0);
   m_state->snapshot = {};
