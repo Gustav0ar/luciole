@@ -1274,7 +1274,11 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
   }
 
   void schedule() {
-    if (timer != 0 || updatesDeferred) {
+    if (updatesDeferred) {
+      dirty = true;
+      return;
+    }
+    if (timer != 0) {
       return;
     }
     // A folder that changes continuously is rescanned at most every other scan duration, so scanning cannot
@@ -1285,7 +1289,9 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
         [](gpointer data) -> gboolean {
           if (const auto state = static_cast<std::weak_ptr<State>*>(data)->lock()) {
             state->timer = 0;
-            if (!state->updatesDeferred) {
+            if (state->updatesDeferred) {
+              state->dirty = true;
+            } else {
               state->begin(false, false, true);
             }
           }
@@ -3361,6 +3367,7 @@ void luciole::DirectorySession::setUpdatesDeferred(bool deferred) {
     state->stopProbe();
     if (state->timer != 0) {
       g_source_remove(std::exchange(state->timer, 0));
+      state->dirty = true;
     }
     return;
   }

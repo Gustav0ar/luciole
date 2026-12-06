@@ -1524,6 +1524,22 @@ namespace {
       pump.until([&] {
         return localSession.snapshot().status == DirectoryStatus::Ready && entry(localSession, "visible.txt").hidden;
       });
+
+      // Starting deferral while a pending rescan timer is armed must hold the update and flush it once deferral ends.
+      const auto armedGen = localSession.snapshot().generation;
+      localFixture.write("armed-before-defer.txt", "pending");
+      // Pump briefly so the inotify event arms the 80 ms debounce timer before deferral cancels it.
+      const auto armEnd = std::chrono::steady_clock::now() + 25ms;
+      pump.until([&armEnd] { return std::chrono::steady_clock::now() >= armEnd; });
+      localSession.setUpdatesDeferred(true);
+      const auto deferredEnd = std::chrono::steady_clock::now() + 140ms;
+      pump.until([&deferredEnd] { return std::chrono::steady_clock::now() >= deferredEnd; });
+      TEST_CHECK(localSession.snapshot().generation == armedGen && !hasEntry(localSession, "armed-before-defer.txt"));
+      localSession.setUpdatesDeferred(false);
+      pump.until([&] {
+        return localSession.snapshot().status == DirectoryStatus::Ready
+            && hasEntry(localSession, "armed-before-defer.txt");
+      });
     }
 
     // Local inotify rescan on a non-automount network mount keeps the directory stamp synchronized across probes.
