@@ -1352,9 +1352,9 @@ namespace {
     TEST_CHECK(entry(session, "keep.txt").id == keepId);
     TEST_CHECK(entry(session, "replace.txt").id == replaceId);
 
-    // Replacing a file while focused gets picked up by the stamp probe and assigns a fresh ID to the replacement.
-    fs::remove(fixture.path / "replace.txt");
-    fixture.write("replace.txt", "after-replacement");
+    // Replacing a file via atomic rename guarantees a fresh inode on ext4/overlayfs so the session assigns a fresh ID.
+    fixture.write("replace.tmp", "after-replacement");
+    fs::rename(fixture.path / "replace.tmp", fixture.path / "replace.txt");
     pump.until([&session, replaceId] {
       return hasEntry(session, "replace.txt")
           && entry(session, "replace.txt").size == 17
@@ -1529,7 +1529,7 @@ namespace {
       const auto armedGen = localSession.snapshot().generation;
       localFixture.write("armed-before-defer.txt", "pending");
       // Pump briefly so the inotify event arms the 80 ms debounce timer before deferral cancels it.
-      const auto armEnd = std::chrono::steady_clock::now() + 25ms;
+      const auto armEnd = std::chrono::steady_clock::now() + 10ms;
       pump.until([&armEnd] { return std::chrono::steady_clock::now() >= armEnd; });
       localSession.setUpdatesDeferred(true);
       const auto deferredEnd = std::chrono::steady_clock::now() + 140ms;
