@@ -185,10 +185,13 @@ void TooltipPresenter::sync(
     dismiss();
     return;
   }
+  const bool sameFile = file && m_file && luciole::sameTooltipFile(*file, *m_file);
   LayoutRect anchor{};
   const auto placement = file ? TooltipPlacement::Default : area->tooltipPlacement();
   if (file) {
-    anchor = {pointerX, pointerY, 0.0F, Style::spaceMd};
+    // A file tooltip settles where it appeared: moving inside the same hovered item must neither hide it nor
+    // restart its delay, otherwise any pointer jitter keeps it from ever showing.
+    anchor = sameFile && m_ready ? m_anchor : LayoutRect{pointerX, pointerY, 0.0F, Style::spaceMd};
   } else {
     const auto* node = area->tooltipAnchorNode() ? area->tooltipAnchorNode() : area;
     anchor = {0, 0, node->width(), node->height()};
@@ -208,17 +211,18 @@ void TooltipPresenter::sync(
       anchor.height = std::max(1.0F, anchor.height - inset.top - inset.bottom);
     }
   }
-  const bool sameFile = file && m_file && luciole::sameTooltipFile(*file, *m_file);
   const bool changedStaticContent =
       !file && area->tooltipRefreshInterval().count() <= 0 && !sameContent(content, m_controlContent);
+  const bool anchorMoved = !file
+      && (anchor.x != m_anchor.x
+          || anchor.y != m_anchor.y
+          || anchor.width != m_anchor.width
+          || anchor.height != m_anchor.height);
   if ((file.has_value() != m_file.has_value())
       || (file ? !sameFile : area != m_identity)
       || changedStaticContent
       || placement != m_placement
-      || anchor.x != m_anchor.x
-      || anchor.y != m_anchor.y
-      || anchor.width != m_anchor.width
-      || anchor.height != m_anchor.height) {
+      || anchorMoved) {
     m_fileData.clear();
     m_file = file;
     m_controlContent = content;
@@ -236,6 +240,8 @@ void TooltipPresenter::sync(
     });
   }
   if (!m_ready) {
+    // File tooltips follow the pointer until they show; for controls this is a no-op.
+    m_anchor = anchor;
     return;
   }
   if (file) {

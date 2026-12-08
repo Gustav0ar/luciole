@@ -162,9 +162,17 @@ namespace {
     show();
     TEST_NEAR(presenter.x(), 92.0F, 0.5F);
     TEST_NEAR(presenter.y(), 76.0F, 0.5F);
+    // Moving inside the hovered item keeps the tooltip where it appeared.
+    x = 82;
+    y = 61;
+    sync();
+    TEST_CHECK(presenter.visible());
+    TEST_NEAR(presenter.x(), 92.0F, 0.5F);
+    TEST_NEAR(presenter.y(), 76.0F, 0.5F);
+    // Leaving the item dismisses it; the next dwell places it at the new pointer.
     x = 580;
     y = 380;
-    sync();
+    presenter.sync(renderer, scene, x, y, {600, 400}, std::nullopt);
     TEST_CHECK(!presenter.visible());
     show();
     TEST_CHECK(presenter.x() >= 8 && presenter.x() + presenter.width() <= 592);
