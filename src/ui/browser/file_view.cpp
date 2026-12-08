@@ -177,7 +177,6 @@ namespace {
         label->setColor(itemContent(chosen, hover, ColorRole::OnSurfaceVariant));
       }
       m_name->setColor(itemContent(chosen, hover, ColorRole::OnSurface));
-      m_selectionGutters = presentation.selectionGutters;
       // Selected rows get their fill from the SelectionContour decoration.
       m_background->setFill(
           selected || renaming ? clearColorSpec()
@@ -220,8 +219,7 @@ namespace {
       m_nameColumn->setMaxWidth(nameWidth);
       m_name->setMaxWidth(nameWidth);
       m_parent->setMaxWidth(nameWidth);
-      const float inset = m_selectionGutters ? SelectionContour::kCellInset : 0.0F;
-      m_background->arrange(renderer, {inset, inset, width() - inset * 2, height() - inset * 2});
+      m_background->arrange(renderer, {0, 0, width(), height()});
       m_row->arrange(renderer, {0, 0, width(), height()});
     }
 
@@ -269,7 +267,6 @@ namespace {
     Glyph* m_arrow = nullptr;
     bool m_miller;
     float m_iconSize = 24.0F;
-    bool m_selectionGutters = true;
     luciole::DetailsColumns m_columns;
     luciole::DetailsColumnOrder m_columnOrder = luciole::kDefaultDetailsColumnOrder;
     luciole::DetailsColumnOrder m_appliedColumnOrder = luciole::kDefaultDetailsColumnOrder;
@@ -368,8 +365,7 @@ namespace {
     void doLayout(Renderer& renderer) override {
       const auto metrics = luciole::gridMetrics(renderer, m_iconSize, m_presentation, m_parent->visible());
       const float labelWidth = std::max(1.0F, width() - metrics.inset * 2);
-      const float inset = m_presentation.selectionGutters ? SelectionContour::kCellInset : 0.0F;
-      m_background->arrange(renderer, {inset, inset, width() - inset * 2, height() - inset * 2});
+      m_background->arrange(renderer, {0, 0, width(), height()});
       m_icon->arrange(renderer, {(width() - m_iconSize) * 0.5F, metrics.inset, m_iconSize, m_iconSize});
       m_name->setMaxWidth(labelWidth);
       LayoutConstraints nameConstraints;
