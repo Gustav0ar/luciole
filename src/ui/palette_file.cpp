@@ -112,8 +112,8 @@ Palette luciole::defaultPalette(ColorScheme scheme) {
       .outlineVariant = hex("#464652"),
       .shadow = hex("#000000"),
       .scrim = hex("#000000"),
-      .hover = hex("#ffaaf4"),
-      .onHover = hex("#560f56"),
+      .hover = hex("#8f448a"),
+      .onHover = hex("#ffcdf5"),
   };
 }
 
