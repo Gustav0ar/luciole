@@ -31,6 +31,7 @@
 #include <stdexcept>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <termios.h>
 #include <thread>
 #include <unistd.h>
 
@@ -2431,6 +2432,72 @@ namespace {
     }
     TEST_CHECK(!progress.passwordNeeded.load() && fs::is_empty(fixture.root / "tmp"));
   }
+  constexpr std::string_view terminalFixturePassword = "  tty fixture \t\x03\x04\x15\x7f ä  ";
+
+  int sevenZipTerminalProvider(int argc, char** argv) {
+    // Emulate getpass implementations that require a controlling terminal and flush pending input.
+    // The real stdin socket must remain available to providers that don't use /dev/tty.
+    for (int i = 1; i < argc; ++i) {
+      TEST_CHECK(!std::string_view(argv[i]).contains(terminalFixturePassword));
+    }
+    TEST_CHECK(!::isatty(STDIN_FILENO) && ::getsid(0) == ::getpid());
+    TEST_CHECK(::fcntl(3, F_GETFD) >= 0);
+    const luciole::Fd tty(::open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC));
+    termios attributes{};
+    TEST_CHECK(tty.valid() && ::tcgetsid(tty.get()) == ::getsid(0));
+    TEST_CHECK(::tcgetattr(tty.get(), &attributes) == 0 && (attributes.c_lflag & ECHO));
+    std::print("Enter password (will not be echoed):");
+    std::fflush(stdout);
+    std::this_thread::sleep_for(20ms);
+    auto hidden = attributes;
+    hidden.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+    TEST_CHECK(::tcsetattr(tty.get(), TCSAFLUSH, &hidden) == 0);
+    std::string password;
+    char byte = 0;
+    while (true) {
+      TEST_CHECK(::read(tty.get(), &byte, 1) == 1);
+      if (byte == '\n') {
+        break;
+      }
+      password += byte;
+      TEST_CHECK(password.size() <= 1024);
+    }
+    TEST_CHECK(::tcsetattr(tty.get(), TCSANOW, &attributes) == 0);
+    if (password != terminalFixturePassword) {
+      std::println("\nWrong password");
+      return 2;
+    }
+    std::print("Path = member\nSize = 0\nAttributes = A -rw-r--r--\n");
+    return 0;
+  }
+
+  void testSevenZipTerminal(const Fixture& fixture, const fs::path& source) {
+    TEST_CHECK(::setenv("LUCIOLE_7Z", "/proc/self/exe", 1) == 0);
+    TEST_CHECK(::setenv("NF_SEVENZIP_TEST_MODE", "terminal", 1) == 0);
+    for (const auto password : {std::string_view{}, std::string_view("wrong"), terminalFixturePassword}) {
+      luciole::archive_work::Progress progress;
+      luciole::archive_work::Work work{{}, {}, progress, luciole::archive_work::Clock::now() + 2s, {}};
+      luciole::archive_work::Input input(location(source), work);
+      luciole::archive_work::Passwords passwords;
+      if (!password.empty()) {
+        passwords.values.emplace_back(password);
+      }
+      if (password == terminalFixturePassword) {
+        const auto members = luciole::archive_work::sevenZipCatalog(input, work, passwords, "7z");
+        TEST_CHECK(members.size() == 1 && members[0].path == "member" && !progress.passwordNeeded.load());
+      } else {
+        std::optional<luciole::FileErrorKind> rejected;
+        try {
+          (void)luciole::archive_work::sevenZipCatalog(input, work, passwords, "7z");
+        } catch (const luciole::FileErrorException& error) {
+          rejected = error.error().kind;
+        }
+        TEST_CHECK(rejected == luciole::FileErrorKind::Denied && progress.passwordNeeded.load());
+      }
+      TEST_CHECK(fs::is_empty(fixture.root / "tmp"));
+    }
+  }
+
   int sevenZipProviderFailures() {
     Fixture fixture;
     const auto tools = fixture.root / "tools", source = fixture.root / "source.7z", marker = fixture.root / "marker";
@@ -2568,6 +2635,7 @@ esac
     passwords.values.emplace_back("fixture-pass");
     const auto members = luciole::archive_work::sevenZipCatalog(input, work, passwords, "7z");
     TEST_CHECK(members.size() == 1 && members[0].path == "member");
+    testSevenZipTerminal(fixture, source);
     return 0;
   }
   void testSevenZipProviders(const Fixture& fixture, Pump& pump) {
@@ -3282,6 +3350,9 @@ esac
 } // namespace
 int main(int argc, char** argv) {
   try {
+    if (argc > 1 && std::string_view(argv[1]) == "l" && g_strcmp0(g_getenv("NF_SEVENZIP_TEST_MODE"), "terminal") == 0) {
+      return sevenZipTerminalProvider(argc, argv);
+    }
     if (argc == 3 && std::string_view(argv[1]) == "--destination-filesystem") {
       testDestinationFilesystem(argv[2]);
       std::println("archive destination filesystem checks passed");
