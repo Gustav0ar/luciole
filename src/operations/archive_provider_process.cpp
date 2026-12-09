@@ -138,9 +138,10 @@ namespace {
       bytes.remove_prefix(static_cast<std::size_t>(count));
     }
   }
-  void copyOutput(Child& child, int output, std::uint64_t maximum, Work& work) {
+  bool copyOutput(Child& child, int output, std::uint64_t maximum, Work& work, bool probe) {
     std::array<char, 64U * 1024U> buffer{};
     std::uint64_t total = 0;
+    std::string prefix;
     auto* stream = g_subprocess_get_stdout_pipe(child.process.get());
     while (true) {
       work.check();
@@ -151,13 +152,32 @@ namespace {
         throwFileError(FileErrorKind::Other, i18n::tr("archive.provider.output-read-failed"));
       }
       if (count == 0) {
-        return;
+        return false;
       }
       const auto bytes = static_cast<std::size_t>(count);
       if (bytes > maximum - total) {
         throwFileError(FileErrorKind::Unsupported, i18n::tr("archive.provider.output-limit"));
       }
       total += bytes;
+      if (probe) {
+        // Providers flush the initial prompt before reading input. Match only that preamble,
+        // including a prompt split across reads, never a field or later diagnostic.
+        for (const auto byte : std::span(buffer).first(bytes)) {
+          if (prefix.empty() && byte == '\n') {
+            continue;
+          }
+          prefix += byte;
+          if (std::ranges::find(kArchiveProviderPasswordPrompts, prefix) != kArchiveProviderPasswordPrompts.end()) {
+            return true;
+          }
+          if (!std::ranges::any_of(kArchiveProviderPasswordPrompts, [&](const auto prompt) {
+                return prompt.starts_with(prefix);
+              })) {
+            probe = false;
+            break;
+          }
+        }
+      }
       std::size_t offset = 0;
       while (offset < bytes) {
         work.check();
@@ -172,7 +192,7 @@ namespace {
       }
     }
   }
-  void collect(Child& child, int output, std::uint64_t maximum, Work& work, TerminalPassword terminal) {
+  bool collect(Child& child, int output, std::uint64_t maximum, Work& work, std::optional<TerminalPassword> terminal) {
     struct State {
       std::mutex mutex;
       std::condition_variable condition;
@@ -204,7 +224,7 @@ namespace {
       const auto done = [&] { return state.finished || state.cancelled; };
       try {
         // Keep collecting stdout concurrently: providers may prompt while producing output.
-        while (!done() && Clock::now() < work.deadline && !terminal.sendWhenReady()) {
+        while (terminal && !done() && Clock::now() < work.deadline && !terminal->sendWhenReady()) {
           state.condition.wait_until(lock, std::min(work.deadline, Clock::now() + std::chrono::milliseconds(10)), done);
         }
       } catch (...) {
@@ -224,8 +244,13 @@ namespace {
       }
     });
     std::exception_ptr failure;
+    bool passwordRequested = false;
     try {
-      copyOutput(child, output, maximum, work);
+      passwordRequested = copyOutput(child, output, maximum, work, !terminal);
+      if (passwordRequested) {
+        // No input (not even an empty line or EOF) reaches the provider before we stop it.
+        g_subprocess_force_exit(child.process.get());
+      }
       child.reaped = g_subprocess_wait(child.process.get(), nullptr, nullptr);
     } catch (...) {
       failure = std::current_exception();
@@ -248,11 +273,12 @@ namespace {
     if (!child.reaped) {
       throwFileError(FileErrorKind::Other, i18n::tr("archive.provider.wait-failed"));
     }
+    return passwordRequested;
   }
 } // namespace
 
-int luciole::archive_work::runArchiveProvider(
-    Input& input, Work& work, std::string_view password, std::span<const char* const> argv, int output,
+std::optional<int> luciole::archive_work::runArchiveProvider(
+    Input& input, Work& work, std::optional<std::string_view> password, std::span<const char* const> argv, int output,
     std::uint64_t outputLimit, std::uint64_t fileLimit
 ) {
   work.check();
@@ -290,11 +316,18 @@ int luciole::archive_work::runArchiveProvider(
   if (!child.process) {
     throwFileError(FileErrorKind::Unavailable, i18n::tr("archive.provider.start-failed"));
   }
-  sendSecret(sender.get(), password, work);
-  sendSecret(sender.get(), "\n", work);
-  (void)::shutdown(sender.get(), SHUT_WR);
-  collect(child, output, outputLimit, work, {terminal.get(), password});
+  std::optional<TerminalPassword> terminalPassword;
+  if (password) {
+    sendSecret(sender.get(), *password, work);
+    sendSecret(sender.get(), "\n", work);
+    (void)::shutdown(sender.get(), SHUT_WR);
+    terminalPassword.emplace(terminal.get(), *password);
+  }
+  const bool passwordRequested = collect(child, output, outputLimit, work, terminalPassword);
   input.unchanged();
+  if (passwordRequested) {
+    return std::nullopt;
+  }
   if (g_subprocess_get_if_signaled(child.process.get())) {
     if (g_subprocess_get_term_sig(child.process.get()) == SIGXFSZ) {
       throwFileError(FileErrorKind::Unsupported, i18n::tr("archive.provider.data-oversize"));

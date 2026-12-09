@@ -2434,7 +2434,7 @@ namespace {
   }
   constexpr std::string_view terminalFixturePassword = "  tty fixture \t\x03\x04\x15\x7f ä  ";
 
-  int sevenZipTerminalProvider(int argc, char** argv) {
+  int sevenZipPasswordProvider(int argc, char** argv, std::string_view mode) {
     // Emulate getpass implementations that require a controlling terminal and flush pending input.
     // The real stdin socket must remain available to providers that don't use /dev/tty.
     for (int i = 1; i < argc; ++i) {
@@ -2442,27 +2442,62 @@ namespace {
     }
     TEST_CHECK(!::isatty(STDIN_FILENO) && ::getsid(0) == ::getpid());
     TEST_CHECK(::fcntl(3, F_GETFD) >= 0);
-    const luciole::Fd tty(::open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC));
+    const bool terminal = mode == "terminal";
+    const luciole::Fd tty(terminal ? ::open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC) : -1);
     termios attributes{};
-    TEST_CHECK(tty.valid() && ::tcgetsid(tty.get()) == ::getsid(0));
-    TEST_CHECK(::tcgetattr(tty.get(), &attributes) == 0 && (attributes.c_lflag & ECHO));
-    std::print("Enter password (will not be echoed):");
+    if (terminal) {
+      TEST_CHECK(tty.valid() && ::tcgetsid(tty.get()) == ::getsid(0));
+      TEST_CHECK(::tcgetattr(tty.get(), &attributes) == 0 && (attributes.c_lflag & ECHO));
+    }
+    // An archive member with prompt text in its name is still an ordinary catalog record.
+    if (mode == "probe-plain") {
+      std::print("Path = Enter password:\nSize = 0\nAttributes = A -rw-r--r--\n");
+      return 0;
+    }
+    if (mode == "probe-late") {
+      std::print("Path = member\nSize = 0\nAttributes = A -rw-r--r--\nEnter password:");
+      return 0;
+    }
+    // Split both supported prompt forms across writes, with time for the worker to receive the first fragment.
+    std::print("\nEnter pass");
     std::fflush(stdout);
     std::this_thread::sleep_for(20ms);
-    auto hidden = attributes;
-    hidden.c_lflag &= ~static_cast<tcflag_t>(ECHO);
-    TEST_CHECK(::tcsetattr(tty.get(), TCSAFLUSH, &hidden) == 0);
+    if (g_strcmp0(g_getenv("NF_SEVENZIP_TEST_EXPECT_PROBE"), "1") == 0) {
+      pollfd input{STDIN_FILENO, POLLIN, 0};
+      // No password bytes, newline or EOF may be sent during the initial listing.
+      TEST_CHECK(::poll(&input, 1, 0) == 0);
+    }
+    if (mode == "probe-partial") {
+      return 8;
+    }
+    if (mode == "probe-hang") {
+      while (true) {
+        ::pause();
+      }
+    }
+    std::print("{}", terminal ? "word (will not be echoed):" : "word:");
+    std::fflush(stdout);
+    if (terminal) {
+      auto hidden = attributes;
+      hidden.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+      TEST_CHECK(::tcsetattr(tty.get(), TCSAFLUSH, &hidden) == 0);
+    }
     std::string password;
     char byte = 0;
     while (true) {
-      TEST_CHECK(::read(tty.get(), &byte, 1) == 1);
+      TEST_CHECK(::read(terminal ? tty.get() : STDIN_FILENO, &byte, 1) == 1);
       if (byte == '\n') {
         break;
       }
       password += byte;
       TEST_CHECK(password.size() <= 1024);
     }
-    TEST_CHECK(::tcsetattr(tty.get(), TCSANOW, &attributes) == 0);
+    if (terminal) {
+      TEST_CHECK(::tcsetattr(tty.get(), TCSANOW, &attributes) == 0);
+    }
+    if (password.empty()) {
+      return 8; // Model the failing provider's empty-password error, without crashing the test process.
+    }
     if (password != terminalFixturePassword) {
       std::println("\nWrong password");
       return 2;
@@ -2471,30 +2506,66 @@ namespace {
     return 0;
   }
 
-  void testSevenZipTerminal(const Fixture& fixture, const fs::path& source) {
+  void testSevenZipPasswordProbe(const Fixture& fixture, const fs::path& source) {
     TEST_CHECK(::setenv("LUCIOLE_7Z", "/proc/self/exe", 1) == 0);
-    TEST_CHECK(::setenv("NF_SEVENZIP_TEST_MODE", "terminal", 1) == 0);
-    for (const auto password : {std::string_view{}, std::string_view("wrong"), terminalFixturePassword}) {
-      luciole::archive_work::Progress progress;
-      luciole::archive_work::Work work{{}, {}, progress, luciole::archive_work::Clock::now() + 2s, {}};
-      luciole::archive_work::Input input(location(source), work);
-      luciole::archive_work::Passwords passwords;
-      if (!password.empty()) {
-        passwords.values.emplace_back(password);
+    for (const auto* mode : {"terminal", "stdin"}) {
+      TEST_CHECK(::setenv("NF_SEVENZIP_TEST_MODE", mode, 1) == 0);
+      for (const auto password : {std::string_view{}, std::string_view("wrong"), terminalFixturePassword}) {
+        TEST_CHECK(::setenv("NF_SEVENZIP_TEST_EXPECT_PROBE", password.empty() ? "1" : "0", 1) == 0);
+        luciole::archive_work::Progress progress;
+        luciole::archive_work::Work work{{}, {}, progress, luciole::archive_work::Clock::now() + 2s, {}};
+        luciole::archive_work::Input input(location(source), work);
+        luciole::archive_work::Passwords passwords;
+        if (!password.empty()) {
+          passwords.values.emplace_back(password);
+        }
+        if (password == terminalFixturePassword) {
+          const auto members = luciole::archive_work::sevenZipCatalog(input, work, passwords, "7z");
+          TEST_CHECK(members.size() == 1 && members[0].path == "member" && !progress.passwordNeeded.load());
+        } else {
+          std::optional<luciole::FileErrorKind> rejected;
+          try {
+            (void)luciole::archive_work::sevenZipCatalog(input, work, passwords, "7z");
+          } catch (const luciole::FileErrorException& error) {
+            rejected = error.error().kind;
+          }
+          TEST_CHECK(rejected == luciole::FileErrorKind::Denied && progress.passwordNeeded.load());
+        }
+        TEST_CHECK(fs::is_empty(fixture.root / "tmp"));
       }
-      if (password == terminalFixturePassword) {
-        const auto members = luciole::archive_work::sevenZipCatalog(input, work, passwords, "7z");
-        TEST_CHECK(members.size() == 1 && members[0].path == "member" && !progress.passwordNeeded.load());
+    }
+    TEST_CHECK(::setenv("NF_SEVENZIP_TEST_EXPECT_PROBE", "1", 1) == 0);
+    for (const std::string_view mode : {"probe-plain", "probe-partial", "probe-late", "probe-hang", "probe-cancel"}) {
+      TEST_CHECK(::setenv("NF_SEVENZIP_TEST_MODE", mode == "probe-cancel" ? "probe-hang" : mode.data(), 1) == 0);
+      luciole::archive_work::Progress progress;
+      luciole::CancelToken cancel;
+      luciole::archive_work::Work work{
+          {}, cancel, progress, luciole::archive_work::Clock::now() + (mode == "probe-hang" ? 150ms : 2s), {}
+      };
+      luciole::archive_work::Input input(location(source), work);
+      if (mode == "probe-plain") {
+        const auto members = luciole::archive_work::sevenZipCatalog(input, work, {}, "7z");
+        TEST_CHECK(members.size() == 1 && members[0].path == "Enter password:");
       } else {
+        std::jthread interrupt;
+        if (mode == "probe-cancel") {
+          interrupt = std::jthread([&] {
+            std::this_thread::sleep_for(100ms);
+            cancel.cancel();
+          });
+        }
         std::optional<luciole::FileErrorKind> rejected;
         try {
-          (void)luciole::archive_work::sevenZipCatalog(input, work, passwords, "7z");
+          (void)luciole::archive_work::sevenZipCatalog(input, work, {}, "7z");
         } catch (const luciole::FileErrorException& error) {
           rejected = error.error().kind;
         }
-        TEST_CHECK(rejected == luciole::FileErrorKind::Denied && progress.passwordNeeded.load());
+        const auto expected = mode == "probe-cancel" ? luciole::FileErrorKind::Cancelled
+            : mode == "probe-hang"                   ? luciole::FileErrorKind::Other
+                                                     : luciole::FileErrorKind::InvalidArgument;
+        TEST_CHECK(rejected == expected);
       }
-      TEST_CHECK(fs::is_empty(fixture.root / "tmp"));
+      TEST_CHECK(!progress.passwordNeeded.load() && fs::is_empty(fixture.root / "tmp"));
     }
   }
 
@@ -2635,7 +2706,7 @@ esac
     passwords.values.emplace_back("fixture-pass");
     const auto members = luciole::archive_work::sevenZipCatalog(input, work, passwords, "7z");
     TEST_CHECK(members.size() == 1 && members[0].path == "member");
-    testSevenZipTerminal(fixture, source);
+    testSevenZipPasswordProbe(fixture, source);
     return 0;
   }
   void testSevenZipProviders(const Fixture& fixture, Pump& pump) {
@@ -3350,8 +3421,11 @@ esac
 } // namespace
 int main(int argc, char** argv) {
   try {
-    if (argc > 1 && std::string_view(argv[1]) == "l" && g_strcmp0(g_getenv("NF_SEVENZIP_TEST_MODE"), "terminal") == 0) {
-      return sevenZipTerminalProvider(argc, argv);
+    if (argc > 1 && std::string_view(argv[1]) == "l") {
+      const std::string_view mode = g_getenv("NF_SEVENZIP_TEST_MODE") ? g_getenv("NF_SEVENZIP_TEST_MODE") : "";
+      if (mode == "terminal" || mode == "stdin" || mode.starts_with("probe-")) {
+        return sevenZipPasswordProvider(argc, argv, mode);
+      }
     }
     if (argc == 3 && std::string_view(argv[1]) == "--destination-filesystem") {
       testDestinationFilesystem(argv[2]);
