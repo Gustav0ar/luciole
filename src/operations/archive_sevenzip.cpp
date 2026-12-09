@@ -128,12 +128,23 @@ namespace {
     }
     return result;
   }
-  // `7z l -slt` prints "Key = Value" records separated by blank lines. 7-Zip replaces
-  // control characters in displayed names, so a record never spans a name's newline.
+  // `7z l -slt` prints "Key = Value" records separated by blank lines. Modern 7-Zip
+  // replaces control characters in displayed names; legacy p7zip may emit malformed records.
   std::vector<SevenZipMember> parse(std::string_view text, const Work& work) {
+    // p7zip writes the password prompt without a newline, directly before the first Path field.
+    // Strip only the known initial prompt, not any archive metadata or unexpected preamble.
+    while (text.starts_with('\n')) {
+      text.remove_prefix(1);
+    }
+    for (const std::string_view prompt :
+         {"Enter password:", "Enter password (will not be echoed):"}) { // check-i18n:ignore-line
+      if (text.starts_with(prompt)) {
+        text.remove_prefix(prompt.size());
+        break;
+      }
+    }
     std::vector<SevenZipMember> result;
     std::map<std::string, std::string, std::less<>> fields;
-    bool started = false;
     const auto finish = [&] {
       if (fields.empty()) {
         return;
@@ -146,13 +157,6 @@ namespace {
     };
     for (const auto range : text | std::views::split('\n')) {
       const std::string_view line(range.begin(), range.end());
-      if (!started) {
-        // Skip the password prompt and blank lines before the first record.
-        started = line.starts_with("Path = "); // check-i18n:ignore-line
-        if (!started) {
-          continue;
-        }
-      }
       if (line.empty()) {
         finish();
         continue;

@@ -115,7 +115,7 @@ In addition to linked-library runtime packages, ship or recommend the following 
 | `pdftoppm`, `pdfinfo` | PDF support, usually from Poppler utilities. |
 | `bat` | Optional syntax highlighting in text previews. |
 | `bwrap` (Bubblewrap) | Optional sandbox for installed XDG `.thumbnailer` helpers. Requires working namespace isolation. |
-| `7zz`, `7z` or `7za` | Encrypted 7z input; searched in that order. `LUCIOLE_7Z` can select an absolute executable path. |
+| `7zz`, `7z` or `7za` | Encrypted 7z input, including compatible p7zip; encrypted RAR additionally requires RAR decoding support. Searched in that order. `LUCIOLE_7Z` can select an absolute executable path. |
 | `xdg-terminal-exec` | Recommended for automatic terminal selection; configured commands and supported terminals can also be used directly. |
 
 Missing optional helpers do not prevent ordinary local browsing. File Roller, Ark, Qt/KIO, unrar and a Samba server are not Luciole dependencies. User scripts require their own interpreters; Luciole does not require a scripting language at runtime.

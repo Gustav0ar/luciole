@@ -2315,6 +2315,57 @@ namespace {
     TEST_CHECK(!service.passwordRequest() && !service.catalog() && fs::is_empty(fixture.root / "tmp"));
     return 0;
   }
+  void testSevenZipListingPrompts(const fs::path& source) {
+    TEST_CHECK(::setenv("NF_SEVENZIP_TEST_MODE", "listing-output", 1) == 0);
+    const auto list = [&](const std::string& listing, luciole::ArchiveLimits limits = {}) {
+      TEST_CHECK(::setenv("NF_SEVENZIP_TEST_LISTING", listing.c_str(), 1) == 0);
+      luciole::archive_work::Progress progress;
+      auto work = luciole::archive_work::workFor(limits, {}, progress);
+      luciole::archive_work::Input input(location(source), work);
+      luciole::archive_work::Passwords passwords;
+      passwords.values.emplace_back("fixture-pass");
+      return luciole::archive_work::sevenZipCatalog(input, work, passwords, "7z");
+    };
+    const std::string first = "Path = first = file \nSize = 19\nAttributes = A_ -rwxr-x--x\nEncrypted = +\n\n";
+    const std::string second = "Path = second.txt\nSize = 20\nAttributes = A_ -rw-r--r--\nEncrypted = +\n\n";
+    for (const auto* prefix :
+         {"\nEnter password (will not be echoed):", "\nEnter password (will not be echoed):\n",
+          "\nEnter password:", "\nEnter password:\n", "\n", ""}) {
+      for (const bool multiple : {false, true}) {
+        const auto members = list(prefix + first + (multiple ? second : ""));
+        TEST_CHECK(members.size() == (multiple ? 2U : 1U));
+        TEST_CHECK(members[0].path == "first = file " && members[0].size == 19 && members[0].mode == 0751);
+        TEST_CHECK(members[0].encrypted && !members[0].directory);
+        if (multiple) {
+          TEST_CHECK(members[1].path == "second.txt" && members[1].size == 20 && members[1].encrypted);
+        }
+      }
+      TEST_CHECK(list(prefix).empty());
+    }
+    for (const auto& malformed :
+         {"unexpected preamble\n" + first, "Size = 19\n\n" + second,
+          "\nEnter password (will not be echoed):Size = 19\n\n" + second,
+          "\nEnter password:\nEnter password:\n" + first,
+          std::string(first).append("Enter password (will not be echoed):").append(second),
+          "\nEnter password (will not be echoed):Path = line\nbreak\nSize = 15\n\n" + second}) {
+      bool rejected = false;
+      try {
+        (void)list(malformed);
+      } catch (const luciole::FileErrorException& error) {
+        rejected = error.error().kind == luciole::FileErrorKind::InvalidArgument;
+      }
+      TEST_CHECK(rejected);
+    }
+    luciole::ArchiveLimits limits;
+    limits.maxEntries = 1;
+    bool rejected = false;
+    try {
+      (void)list("\nEnter password (will not be echoed):" + first + second, limits);
+    } catch (const luciole::FileErrorException& error) {
+      rejected = error.error().kind == luciole::FileErrorKind::Unsupported;
+    }
+    TEST_CHECK(rejected);
+  }
   int sevenZipProviderFailures() {
     Fixture fixture;
     const auto tools = fixture.root / "tools", source = fixture.root / "source.7z", marker = fixture.root / "marker";
@@ -2345,6 +2396,7 @@ case "$NF_SEVENZIP_TEST_MODE" in
   listing-duplicate) printf 'Path = x\nPath = y\nSize = 1\n';;
   listing-mode) printf 'Path = x\nSize = 1\nAttributes = D -rw-r--r--\n';;
   listing-link) printf 'Path = x\nSize = 1\nAttributes = A lrwxrwxrwx\n';;
+  listing-output) printf '%s' "$NF_SEVENZIP_TEST_LISTING";;
   hang) printf '%s' "$$" > "$NF_SEVENZIP_TEST_MARKER"; while :; do :; done;;
   *) exit 7;;
 esac
@@ -2352,6 +2404,7 @@ esac
     fs::permissions(tools / "7z", fs::perms::owner_all);
     TEST_CHECK(::setenv("LUCIOLE_7Z", (tools / "7z").c_str(), 1) == 0);
     TEST_CHECK(::setenv("NF_SEVENZIP_TEST_MARKER", marker.c_str(), 1) == 0);
+    testSevenZipListingPrompts(source);
     for (const std::string mode : {"corrupt", "fatal", "memory", "noise", "early", "hang", "cancel", "changed"}) {
       const auto output = fixture.root / (mode + "-output");
       const bool waiting = mode == "hang" || mode == "cancel" || mode == "changed";
