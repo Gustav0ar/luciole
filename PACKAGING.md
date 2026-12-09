@@ -240,7 +240,7 @@ meson compile -C build-check
 meson test -C build-check --print-errorlogs
 ```
 
-Tests additionally need Python 3, `dbus-daemon`, `glib-compile-schemas`, `wayland-server` development files and libwebp development files. Provide FFmpeg, ffmpegthumbnailer, Poppler utilities, 7-Zip and image loaders, including AVIF/HEIF support. The `thumbnail` suite's format checks expect a Glycin-enabled GdkPixbuf; without Glycin its PNG-compressed ICO check fails. Ordinary headless suites need no compositor; their local-VFS override does not verify GVfs activation.
+Tests additionally need Python 3, `dbus-daemon`, `glib-compile-schemas`, `wayland-server` development files and libwebp development files. Provide FFmpeg, Poppler utilities, 7-Zip and image loaders, including AVIF/HEIF support. The optional `ffmpegthumbnailer` executable enables the real filmstrip comparison in the `thumbnail` suite; without it the suite checks plain video thumbnails, and missing and failing helper fallback checks always run. The suite's format checks expect a Glycin-enabled GdkPixbuf; without Glycin its PNG-compressed ICO check fails. Ordinary headless suites need no compositor; their local-VFS override does not verify GVfs activation.
 
 Smoke-test the installed binary's help/version, configuration validation, fonts, completions and an installed window with asset overrides unset. Verify image/helper availability and session access to `trash:///`. Use disposable files for operation checks. Destructive whole-Trash checks require a private mount namespace hiding user drives, not just temporary HOME/XDG directories.
 

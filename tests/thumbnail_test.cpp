@@ -933,7 +933,6 @@ namespace {
   }
   void testVideoFilmstrips(const Fixture& fixture) {
     const luciole::GString helper(g_find_program_in_path("ffmpegthumbnailer"));
-    TEST_CHECK(helper);
     const auto video = fixture.root / "filmstrip café\n.mp4";
     command(
         {"ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=128x64:r=10:d=1", "-c:v", "mpeg4",
@@ -948,17 +947,24 @@ namespace {
     const auto plain = render(luciole::ThumbnailPurpose::Preview);
     const auto framed = render(luciole::ThumbnailPurpose::Thumbnail);
     TEST_CHECK(plain && framed && plain->width == 128 && plain->height == 64);
-    const auto pngInput = fixture.root / "selected-frame.png";
-    const auto referencePath = fixture.root / "reference-filmstrip.png";
-    write(pngInput, png(*plain));
-    command(
-        {helper.get(), "-i", pngInput.native(), "-o", referencePath.native(), "-s", "128", "-t", "0", "-f", "-c", "png"}
-    );
-    const auto bytes = luciole::readThumbnailFile(referencePath, 8U * 1024U * 1024U);
-    TEST_CHECK(bytes);
-    const auto reference = luciole::readThumbnailPng(*bytes, 128);
-    TEST_CHECK(reference && framed->width == reference->image.width && framed->height == reference->image.height);
-    TEST_CHECK(framed->rgba == reference->image.rgba && framed->rgba != plain->rgba);
+    TEST_CHECK(framed->width == plain->width && framed->height == plain->height);
+    if (helper) {
+      const auto pngInput = fixture.root / "selected-frame.png";
+      const auto referencePath = fixture.root / "reference-filmstrip.png";
+      write(pngInput, png(*plain));
+      command(
+          {helper.get(), "-i", pngInput.native(), "-o", referencePath.native(), "-s", "128", "-t", "0", "-f", "-c",
+           "png"}
+      );
+      const auto bytes = luciole::readThumbnailFile(referencePath, 8U * 1024U * 1024U);
+      TEST_CHECK(bytes);
+      const auto reference = luciole::readThumbnailPng(*bytes, 128);
+      TEST_CHECK(reference && framed->width == reference->image.width && framed->height == reference->image.height);
+      TEST_CHECK(framed->rgba == reference->image.rgba && framed->rgba != plain->rgba);
+    } else {
+      std::println("ffmpegthumbnailer unavailable: verifying plain video thumbnail fallback");
+      TEST_CHECK(framed->rgba == plain->rgba);
+    }
     const auto center = (static_cast<std::size_t>(framed->height / 2) * framed->width + framed->width / 2) * 4;
     TEST_CHECK(framed->rgba[center] > 200 && framed->rgba[center + 1] < 20);
 
