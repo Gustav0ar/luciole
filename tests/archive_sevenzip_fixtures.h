@@ -95,9 +95,30 @@ namespace sevenzip_fixtures {
           true
       },
   };
-  // Literal names and the public test-only password " café secret ".
+  // Literal names encoded by 7-Zip 26.06, with timestamps omitted.
+  // Public test-only password: " café secret ".
   inline constexpr Fixture literal{
       "literal",
+      "N3q8ryccAAQwBI6b/QAAAAAAAAAiAAAAAAAAAHh5DwCV734IyoVsqBoqaY13yLQAApC/rzn9Pyq8d7CWpMcde5noc/9/kS6NSx5V"
+      "WcyQYLGlpsGS2m2ezE4FGiYxrlkeAACBMweuD9Hy+/1Au5RkOzmkeudqI0XfuVgOFdIRd8F8FcvzjJhT88RjR0PUKUta92yhwfPZ"
+      "K7dMDGnWWvQO/LKwCqLNWPg1WH35nBPOYEV0WYC1jX/62jEJHRw75JjA6ZHeOBYrUAEe4tejqb+5ZTF9lsKqbkkQavrAS5Mlu59I"
+      "YkHviLe11P/ddJtm2ZGomCTjSDpQhW+cj+vEfOjgNuxAnz446JC9752mpabMXu2X76u4GMguWNR6AAAAFwZAAQmAvQAHCwEAASMD"
+      "AQEFXQAQAAAMgQ4KAQH8N48AAA==",
+      true
+  };
+  inline constexpr Fixture literalHeader{
+      "literalHeader",
+      "N3q8ryccAASofH6VAAEAAAAAAAA+AAAAAAAAAFanTXtsoxwkaLzN9K1ec419gOeHxveBwu51aRcXJhg45gCOjGPO8ktQ4A86ZZaY"
+      "Xb0A41QL08TCA3uInTx39Ib1bq7xI3iFSxKY/PqYBqj14t+RcfWMOE767HnjHiTXueO7Af2nOa2TjvLMXAOHnGPq+rbbIx/wB7cT"
+      "2JJ3jNKzlFPKqfGuYiD5XtZt7Y5qyq3ARCWMHZHKQTulDyElvq5m6kaA7vS2zOzDOCrne5qxiy1bv/Qp7etry3fBMkR9vz/kU90N"
+      "rZW+lSh94pey0wWjbOzW9x0GvZhxS6LrOzQwnGyoRwmiRwriNoMoH2eU26kf8RtcU7toqCC5Z//ewz9BCFY9FwZAAQmAwAAHCwEA"
+      "AiQG8QcBElMPEgEEzW3ZtkTihctN5anllSMDAQEFXQAQAAABAAyAvoEOCgFK7dZPAAA=",
+      true
+  };
+
+  // Original literal-name fixtures containing a newline in one member name, with the same password.
+  inline constexpr Fixture controlName{
+      "controlName",
       "N3q8ryccAAS+w6yyKQEAAAAAAAAiAAAAAAAAAOZuv+jhBHz7UlGZJ3dcGWqG+cj29nf6TRTWANKrqJ46PlrrpMoUTiJdLPHOFbPl"
       "SmLUtVJnlaOaJLbuu3LLoiaL/s1EpnEfxPSLIUQc8ZxNM9kQMAAAgTMHrg/SwW/9QLuUZDs5pHrnaiJtKa/oGNAT7Q4VJwWbL/vV"
       "BAJM5yz/H5fF+NoMZju0SO11o9bYS2AqZkal/JU3uJZElVDyZHMPD0gJ3opW/SFnDOxJTg0fWZEH7hboIGZqEPxEpPCiYiZaDa9Z"
@@ -107,8 +128,8 @@ namespace sevenzip_fixtures {
   };
 
   // Header-encrypted own payloads: 7-Zip 26.04 and py7zr 1.1.3.
-  inline constexpr Fixture literalHeader{
-      "literalHeader",
+  inline constexpr Fixture controlNameHeader{
+      "controlNameHeader",
       "N3q8ryccAATmRBq+MAEAAAAAAAA+AAAAAAAAAFFAnDMwpgl2L1w25XgQrTIGXOCJBtzigddjfiDo6LUsah3IYPBVhWkZcg3Aajdu"
       "EDxJOGkw1t+Z9yS9b1dmbMrvCSSOkU4Q3+VdiV7VrjAknyskaC9HAhevwoT7Q4H2nbezAFPhOWbzENXxL08p9WiSvgPuGAFxAs9z"
       "FRNvKWY+/5jwM9XLVSlosSYyS/UdxB5tHd93ged8DHIh8+oSrlEtaFE4ns6bmy7SZKv3tKa996/DnWfrXcphOiYo35aVPzAUm/oC"

@@ -531,7 +531,7 @@ namespace {
       total += *entry.size;
       largest = std::max(largest, *entry.size);
       encrypted = encrypted || entry.encrypted;
-      nameBytes += path.size() + 1;
+      nameBytes += kSevenZipLiteralInclude.size() + path.size() + 1;
       names.push_back(path);
     }
     // Huge selections would exceed argv limits, so the provider temporarily extracts the whole archive.

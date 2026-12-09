@@ -219,13 +219,14 @@ void luciole::archive_work::extractSevenZip(
   if (passwords.values.empty() && encrypted) {
     requestPassword(work, i18n::tr("archive.sevenzip.members-unlock-failed"));
   }
-  // -spd: literal names, no wildcards. "--" keeps names such as "-p..." or "@list" literal.
-  std::vector<std::string> arguments{"x",     "-y",   "-t" + std::string(type), "-bso0",          "-bsp0",
-                                     "-bse1", "-spd", "-o" + directory,         "/proc/self/fd/3"};
-  if (!names.empty()) {
-    arguments.emplace_back("--");
-    arguments.insert(arguments.end(), names.begin(), names.end());
+  // Explicit include switches keep leading @ and - names literal on both CLI families.
+  // -spd also disables wildcard matching.
+  std::vector<std::string> arguments{"x",     "-y",   "-t" + std::string(type), "-bso0", "-bsp0",
+                                     "-bse1", "-spd", "-o" + directory};
+  for (const auto& name : names) {
+    arguments.push_back(std::string(kSevenZipLiteralInclude) + name);
   }
+  arguments.emplace_back("/proc/self/fd/3");
   for (const auto password : attempts(passwords)) {
     work.check();
     // A failed attempt may leave partial output; every attempt starts empty.

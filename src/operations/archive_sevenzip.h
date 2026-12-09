@@ -5,6 +5,7 @@
 namespace luciole::archive_work {
   // Encrypted 7z and RAR go through the system 7-Zip CLI (7zz, 7z or 7za), found at runtime.
   // type is the 7-Zip -t value: "7z", "rar" or "rar5".
+  inline constexpr std::string_view kSevenZipLiteralInclude = "-i!";
   struct SevenZipMember {
     std::string path;
     std::uint64_t size;

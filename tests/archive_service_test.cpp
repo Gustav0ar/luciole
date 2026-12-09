@@ -27,6 +27,7 @@
 #include <map>
 #include <print>
 #include <ranges>
+#include <source_location>
 #include <stdexcept>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -125,7 +126,9 @@ namespace {
   void wait(luciole::ArchiveService& service, Pump& pump) {
     pump.until([&] { return !service.busy(); });
   }
-  luciole::ArchivePasswordRequest passwordRequest(luciole::ArchiveService& service, Pump& pump);
+  luciole::ArchivePasswordRequest passwordRequest(
+      luciole::ArchiveService& service, Pump& pump, std::source_location caller = std::source_location::current()
+  );
   std::string fixtureBytes(const auto& fixture);
   void testMeasuredTotals(const Fixture& fixture, Pump& pump) {
     const auto src = fixture.root / "measured-src";
@@ -1129,9 +1132,18 @@ namespace {
     TEST_CHECK(archive_write_data(writer.get(), "secret", 6) == 6);
     TEST_CHECK(archive_write_close(writer.get()) == ARCHIVE_OK);
   }
-  luciole::ArchivePasswordRequest passwordRequest(luciole::ArchiveService& service, Pump& pump) {
+  luciole::ArchivePasswordRequest
+  passwordRequest(luciole::ArchiveService& service, Pump& pump, std::source_location caller) {
     pump.until([&] { return service.passwordRequest().has_value() || !service.busy(); });
-    TEST_CHECK(service.busy() && service.phase() == luciole::ArchivePhase::WaitingPassword && !service.error());
+    const auto waiting =
+        service.busy() && service.phase() == luciole::ArchivePhase::WaitingPassword && !service.error();
+    if (!waiting) {
+      std::println(
+          stderr, "Password request from {}:{}: busy={} phase={} error={}", caller.function_name(), caller.line(),
+          service.busy(), static_cast<int>(service.phase()), service.error() ? service.error()->message : "none"
+      );
+    }
+    TEST_CHECK(waiting);
     TEST_CHECK(service.passwordRequest());
     return *service.passwordRequest();
   }
@@ -2070,22 +2082,10 @@ namespace {
       wait(service, pump);
       TEST_CHECK(!service.error() && !service.passwordRequest() && fs::file_size(emptyOutput / "empty") == 0);
     }
-    // 7-Zip lists control characters as "_", so such a name cannot be addressed; it fails closed.
-    const auto unlisted = fixture.root / (encryptedHeader ? "literal-header-unlisted" : "literal-unlisted");
-    TEST_CHECK(
-        service.catalog()->entries.end()
-        != std::ranges::find(service.catalog()->entries, "line_break", &luciole::ArchiveEntry::path)
-    );
-    TEST_CHECK(service.extract(location(source), location(unlisted), {"line_break"}));
-    auto request = passwordRequest(service, pump);
-    TEST_CHECK(service.providePassword(request.id, " café secret "));
-    wait(service, pump);
-    TEST_CHECK(service.error() && service.error()->kind == luciole::FileErrorKind::InvalidArgument);
-    TEST_CHECK(!fs::exists(unlisted));
     TEST_CHECK(service.extract(
         location(source), location(output), {"same.txt", "nested", "@list", "wild*card", "-poption", "café", "empty"}
     ));
-    request = passwordRequest(service, pump);
+    const auto request = passwordRequest(service, pump);
     TEST_CHECK(service.providePassword(request.id, " café secret "));
     wait(service, pump);
     if (service.error()) {
@@ -2101,6 +2101,55 @@ namespace {
               {"empty", ""}}
          }) {
       TEST_CHECK(fs::is_regular_file(output / name) && read(output / name) == contents);
+    }
+    TEST_CHECK(fs::is_empty(fixture.root / "tmp"));
+  }
+  void testSevenZipControlNames(const Fixture& fixture, Pump& pump, bool encryptedHeader) {
+    const std::string stem = encryptedHeader ? "control-header" : "control-data";
+    const auto source = fixture.root / (stem + ".7z"), output = fixture.root / (stem + "-output");
+    write(
+        source, fixtureBytes(encryptedHeader ? sevenzip_fixtures::controlNameHeader : sevenzip_fixtures::controlName)
+    );
+    luciole::ArchiveService service;
+    TEST_CHECK(service.inspect(location(source)));
+    if (encryptedHeader) {
+      const auto request = passwordRequest(service, pump);
+      TEST_CHECK(service.providePassword(request.id, " café secret "));
+    }
+    wait(service, pump);
+    if (service.error()) {
+      // Legacy p7zip emits the newline literally, making the technical listing unrepresentable.
+      const auto invalidListing = [&] {
+        return service.error()
+            && service.error()->kind == luciole::FileErrorKind::InvalidArgument
+            && service.error()->message == "The 7-Zip command returned an invalid listing."
+            && !service.passwordRequest();
+      };
+      TEST_CHECK(invalidListing() && !service.catalog());
+      TEST_CHECK(service.extract(location(source), location(output)));
+      if (encryptedHeader) {
+        const auto request = passwordRequest(service, pump);
+        TEST_CHECK(service.providePassword(request.id, " café secret "));
+      }
+      wait(service, pump);
+      TEST_CHECK(invalidListing() && !fs::exists(output));
+    } else {
+      // Modern 7-Zip replaces control characters with "_"; the displayed name is not addressable.
+      const auto known = service.catalog();
+      TEST_CHECK(known && known->encrypted);
+      TEST_CHECK(known->entries.end() != std::ranges::find(known->entries, "line_break", &luciole::ArchiveEntry::path));
+      TEST_CHECK(service.extract(location(source), location(output), {"line_break"}));
+      const auto request = passwordRequest(service, pump);
+      TEST_CHECK(service.providePassword(request.id, " café secret "));
+      wait(service, pump);
+      TEST_CHECK(service.error() && service.error()->kind == luciole::FileErrorKind::InvalidArgument);
+      TEST_CHECK(!fs::exists(output));
+      // Other literal members in the same archive remain available when the listing is representable.
+      TEST_CHECK(service.extract(location(source), location(output), {"same.txt"}, known));
+      const auto selected = passwordRequest(service, pump);
+      TEST_CHECK(service.providePassword(selected.id, " café secret "));
+      wait(service, pump);
+      TEST_CHECK(!service.error() && read(output / "same.txt") == "root payload");
     }
     TEST_CHECK(fs::is_empty(fixture.root / "tmp"));
   }
@@ -2366,6 +2415,22 @@ namespace {
     }
     TEST_CHECK(rejected);
   }
+  void testSevenZipLiteralSelection(const Fixture& fixture, const fs::path& source) {
+    TEST_CHECK(::setenv("NF_SEVENZIP_TEST_MODE", "literal-selection", 1) == 0);
+    luciole::archive_work::Progress progress;
+    auto work = luciole::archive_work::workFor({}, {}, progress);
+    luciole::archive_work::Input input(location(source), work);
+    luciole::archive_work::Passwords passwords;
+    passwords.values.emplace_back("fixture-pass");
+    const auto destination = fixture.root / "literal-selection";
+    luciole::archive_work::extractSevenZip(
+        input, work, passwords, {"@list", "wild*card", "-poption"}, true, 1, destination.native(), "7z"
+    );
+    for (const auto* name : {"@list", "wild*card", "-poption"}) {
+      TEST_CHECK(read(destination / name) == "x");
+    }
+    TEST_CHECK(!progress.passwordNeeded.load() && fs::is_empty(fixture.root / "tmp"));
+  }
   int sevenZipProviderFailures() {
     Fixture fixture;
     const auto tools = fixture.root / "tools", source = fixture.root / "source.7z", marker = fixture.root / "marker";
@@ -2397,6 +2462,21 @@ case "$NF_SEVENZIP_TEST_MODE" in
   listing-mode) printf 'Path = x\nSize = 1\nAttributes = D -rw-r--r--\n';;
   listing-link) printf 'Path = x\nSize = 1\nAttributes = A lrwxrwxrwx\n';;
   listing-output) printf '%s' "$NF_SEVENZIP_TEST_LISTING";;
+  literal-selection)
+    # Legacy p7zip treats positional @ names as listfiles even following --.
+    at=0; wild=0; dash=0; literal=0; output=
+    for argument do
+      case "$argument" in
+        '-i!@list') at=1;;
+        '-i!wild*card') wild=1;;
+        '-i!-poption') dash=1;;
+        -spd) literal=1;;
+        -o*) output=${argument#-o};;
+        '@list'|'wild*card'|'-poption') exit 7;;
+      esac
+    done
+    [ "$at$wild$dash$literal" = 1111 ] && [ -d "$output" ] || exit 7
+    for member in '@list' 'wild*card' '-poption'; do printf 'x' > "$output/$member" || exit 7; done;;
   hang) printf '%s' "$$" > "$NF_SEVENZIP_TEST_MARKER"; while :; do :; done;;
   *) exit 7;;
 esac
@@ -2405,6 +2485,7 @@ esac
     TEST_CHECK(::setenv("LUCIOLE_7Z", (tools / "7z").c_str(), 1) == 0);
     TEST_CHECK(::setenv("NF_SEVENZIP_TEST_MARKER", marker.c_str(), 1) == 0);
     testSevenZipListingPrompts(source);
+    testSevenZipLiteralSelection(fixture, source);
     for (const std::string mode : {"corrupt", "fatal", "memory", "noise", "early", "hang", "cancel", "changed"}) {
       const auto output = fixture.root / (mode + "-output");
       const bool waiting = mode == "hang" || mode == "cancel" || mode == "changed";
@@ -3269,6 +3350,8 @@ int main(int argc, char** argv) {
     testSevenZipProviders(fixture, pump);
     testSevenZipLiteralNames(fixture, pump);
     testSevenZipLiteralNames(fixture, pump, true);
+    testSevenZipControlNames(fixture, pump, false);
+    testSevenZipControlNames(fixture, pump, true);
     testEncryptedHeaderFailures(fixture, pump);
     testSevenZipCatalogSource(fixture);
     testSevenZipAstral(fixture, pump);
