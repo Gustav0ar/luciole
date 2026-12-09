@@ -2120,7 +2120,7 @@ void WorkspaceApplication::focusChanged(Host& host, InputArea* focused) {
 }
 
 bool WorkspaceApplication::windowVisible(const Host& host) {
-  return !host.closed && host.surface.isRunning() && host.visibleOnOutput;
+  return !host.closed && host.surface.isRunning() && !host.surface.suspended() && host.visibleOnOutput;
 }
 
 void WorkspaceApplication::syncHostVisibility(Host& host) {
