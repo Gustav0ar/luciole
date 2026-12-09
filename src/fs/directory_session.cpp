@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <dirent.h>
 #include <fcntl.h>
 #include <functional>
 #include <iterator>
@@ -40,6 +41,11 @@ namespace {
       "," G_FILE_ATTRIBUTE_TIME_CHANGED ",time::changed-nsec," G_FILE_ATTRIBUTE_TIME_CHANGED_USEC
       "," G_FILE_ATTRIBUTE_UNIX_MODE "," G_FILE_ATTRIBUTE_ETAG_VALUE "," G_FILE_ATTRIBUTE_ID_FILE
       "," G_FILE_ATTRIBUTE_ID_FILESYSTEM;
+  constexpr const char* kProviderEnumStampAttributes = G_FILE_ATTRIBUTE_STANDARD_NAME
+      "," G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_STANDARD_IS_SYMLINK "," G_FILE_ATTRIBUTE_STANDARD_SIZE
+      "," G_FILE_ATTRIBUTE_TIME_MODIFIED "," G_FILE_ATTRIBUTE_TIME_CHANGED
+      ",time::changed-nsec," G_FILE_ATTRIBUTE_TIME_CHANGED_USEC "," G_FILE_ATTRIBUTE_UNIX_MODE
+      "," G_FILE_ATTRIBUTE_ETAG_VALUE "," G_FILE_ATTRIBUTE_ID_FILE "," G_FILE_ATTRIBUTE_ID_FILESYSTEM;
   constexpr const char* kFolderMetadataAttributes = G_FILE_ATTRIBUTE_ACCESS_CAN_READ
       "," G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE "," G_FILE_ATTRIBUTE_ACCESS_CAN_EXECUTE
       "," G_FILE_ATTRIBUTE_ACCESS_CAN_RENAME "," G_FILE_ATTRIBUTE_ACCESS_CAN_TRASH
@@ -121,12 +127,15 @@ namespace {
   constexpr std::size_t kMaxWaitingLinkPasses = 64;
   // Upper cap for slow-server backoff and focused idle window on systemd automounts so idle expiry still triggers.
   constexpr std::chrono::milliseconds kMaxSlowProbeInterval{30'000};
+  constexpr std::chrono::milliseconds kMaxSlowFallbackInterval{60'000};
   constexpr std::chrono::seconds kAutomountIdleWindow{60};
   constexpr std::chrono::milliseconds kUnstampedFocusCooldown{5'000};
-  // Bounds incremental single-entry patching and visible-child in-place edit probes.
+  // Bounds incremental single-entry patching, visible-child in-place edit probes, and unstamped fallback enumeration.
   constexpr std::size_t kMaxIncrementalBatch = 32;
   constexpr std::size_t kMaxVisibleProbeEntries = 32;
+  constexpr std::size_t kMaxCombinedProbeEntries = 512;
   constexpr std::size_t kMaxChildrenPerProbe = 8;
+  constexpr std::size_t kMaxFallbackEnumEntries = 10'000;
   constexpr std::array<std::chrono::milliseconds, 3> kProbeErrorBackoff{
       std::chrono::seconds(5), std::chrono::seconds(15), std::chrono::seconds(30)
   };
@@ -745,7 +754,6 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
         && !updatesDeferred
         && !monitorPending
         && needsProbe()
-        && (stampSupported || hasProbeChildren())
         && snapshot.status == DirectoryStatus::Ready
         && (!scan || !scan->enumerating)
         && !patchRunning;
@@ -759,7 +767,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
   void stopProbe() { unregisterProbe(); }
 
   void updateStamp(const DirectoryStamp& stamp) {
-    stampSupported = stamp.usable();
+    stampSupported = !probePolicy.forceUnstamped && stamp.usable();
     if (stampSupported) {
       lastStamp = stamp;
     } else {
@@ -814,14 +822,14 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
 
   void handleProbeResult(
       ProbeStatus status, const std::optional<DirectoryStamp>& stamp, const std::vector<ChildObservation>& observations,
-      bool& detectedChange
+      bool enumerated, bool enumerationComplete, const std::vector<std::string>& enumeratedNames, bool& detectedChange
   ) {
     const auto now = std::chrono::steady_clock::now();
     lastChecked = now;
     if (status == ProbeStatus::Unmounted || status == ProbeStatus::Failed) {
       return;
     }
-    if (stamp && stamp->usable()) {
+    if (!probePolicy.forceUnstamped && stamp && stamp->usable()) {
       if (!lastStamp) {
         lastStamp = *stamp;
       } else if (*stamp != *lastStamp) {
@@ -834,10 +842,38 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
       stampSupported = false;
       lastStamp.reset();
     }
-    if (observations.empty()
-        || snapshot.status != DirectoryStatus::Ready
-        || (scan && scan->enumerating)
-        || patchRunning) {
+    if (snapshot.status != DirectoryStatus::Ready || (scan && scan->enumerating) || patchRunning) {
+      return;
+    }
+    if (enumerated) {
+      bool structuralEnumChange = false;
+      for (const auto& name : enumeratedNames) {
+        if (!identities.findIndex(name)) {
+          structuralEnumChange = true;
+          break;
+        }
+      }
+      if (!structuralEnumChange && enumerationComplete) {
+        if (entryLimit == 0 || snapshot.entries.size() < entryLimit) {
+          structuralEnumChange = enumeratedNames.size() != snapshot.entries.size();
+        } else {
+          std::unordered_set<std::string_view> present(enumeratedNames.begin(), enumeratedNames.end());
+          for (std::size_t i = 0; i < snapshot.entries.size(); ++i) {
+            if (!present.contains(snapshot.entries.brief(i).name)) {
+              structuralEnumChange = true;
+              break;
+            }
+          }
+        }
+      }
+      if (structuralEnumChange) {
+        automountActiveUntil = now + kAutomountIdleWindow;
+        detectedChange = true;
+        begin(true);
+        return;
+      }
+    }
+    if (observations.empty()) {
       return;
     }
     std::vector<std::string> changedNames;
@@ -860,7 +896,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     }
     automountActiveUntil = now + kAutomountIdleWindow;
     detectedChange = true;
-    if (structural) {
+    if (structural || changedNames.size() > kMaxIncrementalBatch) {
       begin(true);
     } else {
       beginPatch(std::move(changedNames), true);
@@ -884,7 +920,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
       factsRequested[index] |= known->queriedDetails;
       queued = true;
     }
-    if (!queued || factsIdle != 0 || scan->factsRunning) {
+    if (!queued || updatesDeferred || factsIdle != 0 || scan->factsRunning) {
       return;
     }
     factsIdle = g_idle_add_full(
@@ -923,6 +959,9 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
         begin(false);
       }
       return;
+    }
+    if (!factsForced.empty()) {
+      prepareFacts();
     }
     syncProbe();
   }
@@ -981,6 +1020,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
       std::shared_ptr<const Location> folder;
       bool network = false;
       std::vector<std::pair<std::size_t, std::uint8_t>> requests;
+      std::unordered_map<std::size_t, std::uint8_t> forcedRequests;
       std::vector<std::pair<std::size_t, DirectoryEntry>> facts;
       CatalogueValidation validation;
     };
@@ -988,10 +1028,13 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     job->entries = snapshot.entries;
     job->folder = scan->folder;
     job->network = scan->network;
-    while (!factsRequested.empty() && job->requests.size() < 128) {
-      const auto found = factsRequested.begin();
-      auto [index, details] = *found;
-      factsRequested.erase(found);
+    for (auto it = factsRequested.begin(); it != factsRequested.end() && job->requests.size() < 128;) {
+      if (updatesDeferred && factsForced.contains(it->first)) {
+        ++it;
+        continue;
+      }
+      auto [index, details] = *it;
+      it = factsRequested.erase(it);
       const bool forced = factsForced.erase(index) != 0;
       if (index >= snapshot.entries.size()) {
         continue;
@@ -1001,6 +1044,9 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
           continue;
         }
         details |= known->queriedDetails;
+      }
+      if (forced) {
+        job->forcedRequests[index] = details;
       }
       job->requests.emplace_back(index, details);
       scan->factsInFlight[index] = details;
@@ -1019,6 +1065,17 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
             request->scan->factsInFlight.clear();
             if (!state->dirty && state->snapshot.entries.sameCatalogue(job.entries)) {
               if (job.validation.parentChanged || !job.validation.changed.empty()) {
+                if (state->updatesDeferred) {
+                  if (job.validation.parentChanged) {
+                    state->dirty = true;
+                  } else {
+                    state->deferredRefresh = true;
+                  }
+                  if (!job.forcedRequests.empty()) {
+                    state->deferredInvalidateFacts = true;
+                  }
+                  return;
+                }
                 if (job.validation.parentChanged) {
                   state->identities.clear();
                 } else {
@@ -1028,6 +1085,16 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
                 }
                 state->begin();
                 return;
+              }
+              if (state->updatesDeferred && !job.forcedRequests.empty()) {
+                for (const auto& [index, details] : job.forcedRequests) {
+                  state->factsForced.insert(index);
+                  state->factsRequested[index] |= details;
+                }
+                std::erase_if(job.facts, [&](const auto& pair) { return job.forcedRequests.contains(pair.first); });
+                if (job.facts.empty()) {
+                  return;
+                }
               }
               for (const auto& [index, entry] : job.facts) {
                 std::erase(state->factsOrder, index);
@@ -1761,6 +1828,32 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
   void linksFollowed(
       std::unordered_set<std::size_t> directoryLinks, std::vector<std::pair<std::string, FileIconSource>> read
   ) {
+    if (updatesDeferred) {
+      bool changedWhileDeferred = directoryLinks != scan->directoryLinks;
+      if (!changedWhileDeferred) {
+        std::unordered_set<std::string_view> withIcon;
+        for (const auto& [name, source] : read) {
+          withIcon.insert(name);
+          const auto existing = iconOverrides.find(name);
+          if (existing == iconOverrides.end() || !existing->second || *existing->second != source) {
+            changedWhileDeferred = true;
+            break;
+          }
+        }
+        if (!changedWhileDeferred) {
+          for (const auto& [index, name] : *scan->links) {
+            if (!withIcon.contains(name) && iconOverrides.contains(name)) {
+              changedWhileDeferred = true;
+              break;
+            }
+          }
+        }
+      }
+      if (changedWhileDeferred) {
+        deferredRefresh = true;
+      }
+      return;
+    }
     directoryLinkNames.clear();
     for (const auto& [index, name] : *scan->links) {
       if (directoryLinks.contains(index)) {
@@ -2563,6 +2656,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
           resolveIcons();
         }
       }
+      const auto currentScan = scan;
       if (!scan->accessPending
           && !scan->filesystemPending
           && (snapshot.metadata != scan->metadata
@@ -2572,10 +2666,15 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
         publishMetadata();
         notify();
       }
-      if (scan->stamp) {
-        updateStamp(*scan->stamp);
-      } else {
-        syncProbe();
+      if (scan == currentScan) {
+        if (!scan->links->empty()) {
+          resolveLinks();
+        }
+        if (scan->stamp) {
+          updateStamp(*scan->stamp);
+        } else {
+          syncProbe();
+        }
       }
       return false;
     }
@@ -2676,12 +2775,18 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
     std::optional<std::uint64_t> expectedDevice;
     std::vector<luciole::DirectoryStamp> knownStamps;
     bool anyUnstamped = false;
+    bool allKnownUnstamped = false;
+    bool forceUnstamped = false;
+    bool enumerateFallback = false;
     std::vector<std::string> childNames;
     std::size_t nextCursor = 0;
     bool cancelled = false;
     bool probedChildren = false;
+    bool enumerated = false;
+    bool enumerationComplete = false;
     ProbeStatus status = ProbeStatus::Failed;
     std::optional<luciole::DirectoryStamp> stamp;
+    std::vector<std::string> enumeratedNames;
     std::vector<ChildObservation> observations;
   };
 
@@ -2693,6 +2798,45 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       return true;
     }
     return std::ranges::any_of(job.knownStamps, [&](const auto& known) { return known == *job.stamp; });
+  }
+
+  static void enumerateNativeNames(int dirfd, ProbeJob& job, GCancellable* cancellable) {
+    const int dupFd = ::fcntl(dirfd, F_DUPFD_CLOEXEC, 0);
+    if (dupFd < 0) {
+      return;
+    }
+    DIR* dir = ::fdopendir(dupFd);
+    if (dir == nullptr) {
+      ::close(dupFd);
+      return;
+    }
+    job.enumerated = true;
+    job.enumerationComplete = true;
+    for (;;) {
+      if (g_cancellable_is_cancelled(cancellable) != FALSE) {
+        job.cancelled = true;
+        job.enumerationComplete = false;
+        break;
+      }
+      errno = 0;
+      const dirent* entry = ::readdir(dir);
+      if (entry == nullptr) {
+        if (errno != 0) {
+          job.enumerationComplete = false;
+        }
+        break;
+      }
+      const std::string_view name(entry->d_name);
+      if (name.empty() || name == "." || name == "..") {
+        continue;
+      }
+      if (job.enumeratedNames.size() >= kMaxFallbackEnumEntries) {
+        job.enumerationComplete = false;
+        break;
+      }
+      job.enumeratedNames.emplace_back(name);
+    }
+    ::closedir(dir);
   }
 
   static void probeNative(ProbeJob& job, GCancellable* cancellable) {
@@ -2718,8 +2862,10 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       return;
     }
     job.status = ProbeStatus::Ok;
-    job.stamp = luciole::readStatxStamp(info);
-    if (!shouldProbeChildren(job) || g_cancellable_is_cancelled(cancellable) != FALSE) {
+    job.stamp = job.forceUnstamped ? luciole::DirectoryStamp{} : luciole::readStatxStamp(info);
+    const bool needFallbackEnum = job.enumerateFallback && (!job.stamp || !job.stamp->usable());
+    const bool needChildren = shouldProbeChildren(job);
+    if ((!needFallbackEnum && !needChildren) || g_cancellable_is_cancelled(cancellable) != FALSE) {
       return;
     }
     const int dirfd = ::open(job.nativePath->c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -2730,45 +2876,113 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
     if (::fstat(dirfd, &dirStat) == 0
         && static_cast<std::uint64_t>(dirStat.st_dev) == dev
         && dirStat.st_ino == info.stx_ino) {
-      job.probedChildren = true;
-      job.observations.reserve(job.childNames.size());
-      for (const auto& name : job.childNames) {
-        if (g_cancellable_is_cancelled(cancellable) != FALSE) {
-          job.cancelled = true;
-          break;
-        }
-        struct statx childSt{};
-        if (::statx(
-                dirfd, name.c_str(), AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_STATX_FORCE_SYNC,
-                STATX_INO | STATX_TYPE | STATX_MODE | STATX_SIZE | STATX_MTIME | STATX_CTIME, &childSt
-            )
-            == 0) {
-          job.observations.push_back(observeStatxChild(name, childSt));
-        } else if (errno == ENOENT) {
-          ChildObservation missing;
-          missing.name = name;
-          missing.fromStatx = true;
-          job.observations.push_back(std::move(missing));
+      if (needFallbackEnum) {
+        enumerateNativeNames(dirfd, job, cancellable);
+      }
+      if (!job.cancelled && needChildren) {
+        job.probedChildren = true;
+        job.observations.reserve(job.childNames.size());
+        for (const auto& name : job.childNames) {
+          if (g_cancellable_is_cancelled(cancellable) != FALSE) {
+            job.cancelled = true;
+            break;
+          }
+          struct statx childSt{};
+          if (::statx(
+                  dirfd, name.c_str(), AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_STATX_FORCE_SYNC,
+                  STATX_INO | STATX_TYPE | STATX_MODE | STATX_SIZE | STATX_MTIME | STATX_CTIME, &childSt
+              )
+              == 0) {
+            job.observations.push_back(observeStatxChild(name, childSt));
+          } else if (errno == ENOENT) {
+            ChildObservation missing;
+            missing.name = name;
+            missing.fromStatx = true;
+            job.observations.push_back(std::move(missing));
+          }
         }
       }
     }
     ::close(dirfd);
   }
 
-  static void probeGvfs(ProbeJob& job, GCancellable* cancellable) {
-    const auto folder = luciole::gioFile(job.location);
+  static void probeGvfsFallbackEnum(GFile* folder, ProbeJob& job, GCancellable* cancellable) {
     GError* error = nullptr;
-    const luciole::GioPtr<GFileInfo> info(g_file_query_info(
-        folder.get(), kProviderStampAttributes, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancellable, &error
+    const luciole::GioPtr<GFileEnumerator> enumerator(g_file_enumerate_children(
+        folder, kProviderEnumStampAttributes, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancellable, &error
     ));
-    if (!info) {
+    if (!enumerator) {
       job.cancelled = error != nullptr && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
       g_clear_error(&error);
       job.status = ProbeStatus::Failed;
       return;
     }
-    job.status = ProbeStatus::Ok;
-    job.stamp = readInfoStamp(info.get(), false);
+    job.enumerated = true;
+    job.enumerationComplete = true;
+    for (;;) {
+      GError* iterError = nullptr;
+      const luciole::GioPtr<GFileInfo> childInfo(
+          g_file_enumerator_next_file(enumerator.get(), cancellable, &iterError)
+      );
+      if (!childInfo) {
+        if (iterError != nullptr) {
+          job.cancelled = g_error_matches(iterError, G_IO_ERROR, G_IO_ERROR_CANCELLED) != FALSE;
+          g_clear_error(&iterError);
+          job.enumerationComplete = false;
+          job.enumerated = false;
+          job.status = ProbeStatus::Failed;
+        }
+        break;
+      }
+      const char* rawName = g_file_info_get_name(childInfo.get());
+      if (rawName == nullptr || *rawName == '\0') {
+        continue;
+      }
+      const std::string_view name(rawName);
+      if (name == "." || name == "..") {
+        continue;
+      }
+      if (job.enumeratedNames.size() >= kMaxFallbackEnumEntries) {
+        job.enumerationComplete = false;
+        break;
+      }
+      job.enumeratedNames.emplace_back(name);
+      job.observations.push_back(observeInfoChild(std::string(name), childInfo.get()));
+    }
+    g_file_enumerator_close(enumerator.get(), nullptr, nullptr);
+    if (job.status != ProbeStatus::Failed && !job.cancelled) {
+      job.status = ProbeStatus::Ok;
+      job.stamp = luciole::DirectoryStamp{};
+    }
+  }
+
+  static void probeGvfs(ProbeJob& job, GCancellable* cancellable) {
+    const auto folder = luciole::gioFile(job.location);
+    if (job.enumerateFallback && job.allKnownUnstamped) {
+      probeGvfsFallbackEnum(folder.get(), job, cancellable);
+      return;
+    }
+    if (job.allKnownUnstamped) {
+      job.status = ProbeStatus::Ok;
+      job.stamp = luciole::DirectoryStamp{};
+    } else {
+      GError* error = nullptr;
+      const luciole::GioPtr<GFileInfo> info(g_file_query_info(
+          folder.get(), kProviderStampAttributes, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, cancellable, &error
+      ));
+      if (!info) {
+        job.cancelled = error != nullptr && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+        g_clear_error(&error);
+        job.status = ProbeStatus::Failed;
+        return;
+      }
+      job.status = ProbeStatus::Ok;
+      job.stamp = job.forceUnstamped ? luciole::DirectoryStamp{} : readInfoStamp(info.get(), false);
+      if (job.enumerateFallback && (!job.stamp || !job.stamp->usable())) {
+        probeGvfsFallbackEnum(folder.get(), job, cancellable);
+        return;
+      }
+    }
     if (!shouldProbeChildren(job) || g_cancellable_is_cancelled(cancellable) != FALSE) {
       return;
     }
@@ -2816,6 +3030,9 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
     std::chrono::steady_clock::time_point probeStarted;
     std::chrono::milliseconds probeInterval{std::chrono::seconds(1)};
     std::chrono::milliseconds lastProbeDuration{0};
+    std::chrono::steady_clock::time_point nextFallbackAt;
+    std::chrono::milliseconds fallbackInterval{std::chrono::seconds(10)};
+    std::chrono::milliseconds lastFallbackDuration{0};
     std::uint8_t probeErrors = 0;
     std::size_t childCursor = 0;
 
@@ -2849,13 +3066,19 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
           it = subscribers.erase(it);
         }
       }
+      std::ranges::sort(active, [](const auto& a, const auto& b) { return a.get() < b.get(); });
       return active;
     }
 
     struct Cadence {
       std::chrono::milliseconds minInterval{std::chrono::seconds(1)};
       std::chrono::milliseconds maxInterval{std::chrono::seconds(5)};
+      std::chrono::milliseconds fallbackMinInterval{std::chrono::seconds(10)};
+      std::chrono::milliseconds fallbackMaxInterval{std::chrono::seconds(30)};
       bool allAutomount = true;
+      bool anyUnstamped = false;
+      bool allUnstamped = true;
+      bool anyNeedsFastTick = false;
       std::chrono::steady_clock::time_point maxAutomountUntil;
     };
 
@@ -2865,21 +3088,42 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       for (const auto& owner : active) {
         const auto minVal = owner->probePolicy.minInterval;
         const auto maxVal = owner->probePolicy.maxInterval;
+        const auto fbMin = owner->probePolicy.fallbackMinInterval;
+        const auto fbMax = owner->probePolicy.fallbackMaxInterval;
         if (first) {
           cadence.minInterval = minVal;
           cadence.maxInterval = maxVal;
+          cadence.fallbackMinInterval = fbMin;
+          cadence.fallbackMaxInterval = fbMax;
           cadence.maxAutomountUntil = owner->automountActiveUntil;
           first = false;
         } else {
           cadence.minInterval = std::min(cadence.minInterval, minVal);
           cadence.maxInterval = std::min(cadence.maxInterval, maxVal);
+          cadence.fallbackMinInterval = std::min(cadence.fallbackMinInterval, fbMin);
+          cadence.fallbackMaxInterval = std::min(cadence.fallbackMaxInterval, fbMax);
           cadence.maxAutomountUntil = std::max(cadence.maxAutomountUntil, owner->automountActiveUntil);
         }
         if (!owner->automount) {
           cadence.allAutomount = false;
         }
+        if (!owner->stampSupported) {
+          cadence.anyUnstamped = true;
+        } else {
+          cadence.allUnstamped = false;
+        }
+        if (owner->stampSupported || owner->hasProbeChildren()) {
+          cadence.anyNeedsFastTick = true;
+        }
       }
       return cadence;
+    }
+
+    std::chrono::milliseconds effectiveFallbackDelay(const Cadence& cadence) const {
+      return std::clamp(
+          std::max(fallbackInterval, 10 * lastFallbackDuration), cadence.fallbackMinInterval,
+          std::max(cadence.fallbackMaxInterval, kMaxSlowFallbackInterval)
+      );
     }
 
     void schedule() {
@@ -2892,11 +3136,31 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       if (cadence.allAutomount && now >= cadence.maxAutomountUntil) {
         return;
       }
-      const auto delay = probeErrors > 0 ? kProbeErrorBackoff[probeErrors - 1]
-                                         : std::clamp(
-                                               std::max(probeInterval, 10 * lastProbeDuration), cadence.minInterval,
-                                               std::max(cadence.maxInterval, kMaxSlowProbeInterval)
-                                           );
+      std::chrono::milliseconds delay{0};
+      if (probeErrors > 0) {
+        delay = kProbeErrorBackoff[probeErrors - 1];
+      } else {
+        const auto fastDelay = std::clamp(
+            std::max(probeInterval, 10 * lastProbeDuration), cadence.minInterval,
+            std::max(cadence.maxInterval, kMaxSlowProbeInterval)
+        );
+        if (cadence.anyUnstamped) {
+          const auto fbDelay = effectiveFallbackDelay(cadence);
+          if (nextFallbackAt == std::chrono::steady_clock::time_point{}) {
+            nextFallbackAt = now + fbDelay;
+          }
+          const auto untilFallback = nextFallbackAt > now
+              ? std::chrono::duration_cast<std::chrono::milliseconds>(nextFallbackAt - now)
+              : std::chrono::milliseconds{0};
+          if (!cadence.anyNeedsFastTick) {
+            delay = std::max(untilFallback, std::chrono::milliseconds{10});
+          } else {
+            delay = std::min(fastDelay, std::max(untilFallback, cadence.minInterval));
+          }
+        } else {
+          delay = fastDelay;
+        }
+      }
       if (timer != 0) {
         if (delay >= scheduledDelay) {
           return;
@@ -2934,14 +3198,14 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       }
       std::vector<std::string> candidates;
       std::unordered_set<std::string> seen;
-      for (std::size_t pos = 0; candidates.size() < kMaxVisibleProbeEntries; ++pos) {
+      for (std::size_t pos = 0; candidates.size() < kMaxCombinedProbeEntries; ++pos) {
         bool anyAtPos = false;
         for (const auto& list : perSubscriber) {
           if (pos < list.size()) {
             anyAtPos = true;
             if (seen.insert(list[pos]).second) {
               candidates.push_back(list[pos]);
-              if (candidates.size() >= kMaxVisibleProbeEntries) {
+              if (candidates.size() >= kMaxCombinedProbeEntries) {
                 break;
               }
             }
@@ -2986,7 +3250,16 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
 
       auto job = std::make_shared<ProbeJob>(location);
       job->nativePath = nativePath;
+      job->allKnownUnstamped = cadence.allUnstamped;
+      const auto slack = std::min(std::chrono::milliseconds{500}, cadence.fallbackMinInterval / 2);
+      job->enumerateFallback = cadence.anyUnstamped
+          && (!cadence.anyNeedsFastTick
+              || nextFallbackAt == std::chrono::steady_clock::time_point{}
+              || now + slack >= nextFallbackAt);
       for (const auto& owner : active) {
+        if (owner->probePolicy.forceUnstamped) {
+          job->forceUnstamped = true;
+        }
         if (owner->automount && owner->automountConfig && !job->mountConfig) {
           job->mountConfig = owner->automountConfig;
         }
@@ -3064,7 +3337,12 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       running = false;
       cancellable.reset();
       const auto now = std::chrono::steady_clock::now();
-      lastProbeDuration = std::chrono::duration_cast<std::chrono::milliseconds>(now - probeStarted);
+      const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - probeStarted);
+      if (job.enumerated) {
+        lastFallbackDuration = elapsed;
+      } else {
+        lastProbeDuration = elapsed;
+      }
       if (job.probedChildren) {
         childCursor = job.nextCursor;
       }
@@ -3090,14 +3368,24 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       probeErrors = 0;
       bool anyChanged = false;
       for (const auto& owner : active) {
-        owner->handleProbeResult(job.status, job.stamp, job.observations, anyChanged);
+        owner->handleProbeResult(
+            job.status, job.stamp, job.observations, job.enumerated, job.enumerationComplete, job.enumeratedNames,
+            anyChanged
+        );
       }
       const auto remaining = liveSubscribers();
+      const auto cadence = computeCadence(remaining.empty() ? active : remaining);
+      probeInterval = anyChanged ? cadence.minInterval : std::min(probeInterval * 2, cadence.maxInterval);
+      if (job.enumerated) {
+        fallbackInterval =
+            anyChanged ? cadence.fallbackMinInterval : std::min(fallbackInterval * 2, cadence.fallbackMaxInterval);
+        nextFallbackAt = now + effectiveFallbackDelay(cadence);
+      } else if (cadence.anyUnstamped && nextFallbackAt == std::chrono::steady_clock::time_point{}) {
+        nextFallbackAt = now + effectiveFallbackDelay(cadence);
+      }
       if (remaining.empty()) {
         return;
       }
-      const auto cadence = computeCadence(remaining);
-      probeInterval = anyChanged ? cadence.minInterval : std::min(probeInterval * 2, cadence.maxInterval);
       schedule();
     }
   };
@@ -3122,11 +3410,16 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
     if (!entry) {
       entry = std::make_shared<Entry>(*state->snapshot.location);
       entry->probeInterval = state->probePolicy.minInterval;
+      entry->fallbackInterval = state->probePolicy.fallbackMinInterval;
     }
     entry->subscribers[state.get()] = state;
     if (kickImmediate) {
       entry->probeErrors = 0;
       entry->probeInterval = state->probePolicy.minInterval;
+      if (!state->stampSupported) {
+        entry->fallbackInterval = state->probePolicy.fallbackMinInterval;
+        entry->nextFallbackAt = std::chrono::steady_clock::now();
+      }
       if (!entry->running) {
         entry->start();
         return;
@@ -3166,6 +3459,10 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
     const auto cadence = entry->computeCadence(active);
     entry->probeErrors = 0;
     entry->probeInterval = cadence.minInterval;
+    entry->fallbackInterval = cadence.fallbackMinInterval;
+    if (cadence.anyUnstamped) {
+      entry->nextFallbackAt = std::chrono::steady_clock::now() + entry->effectiveFallbackDelay(cadence);
+    }
   }
 
 private:
@@ -3350,10 +3647,10 @@ void luciole::DirectorySession::setPollingActive(bool active) {
     const auto cooldown = std::min(std::chrono::milliseconds{1000}, state->probePolicy.minInterval / 2);
     const bool kickImmediate = now - state->lastChecked >= cooldown;
     state->syncProbe(kickImmediate);
-  } else if (now - state->lastChecked >= kUnstampedFocusCooldown) {
-    state->begin(true);
-  } else if (state->hasProbeChildren()) {
-    state->syncProbe();
+  } else {
+    const auto cooldown = std::min(kUnstampedFocusCooldown, state->probePolicy.fallbackMinInterval);
+    const bool kickImmediate = now - state->lastChecked >= cooldown;
+    state->syncProbe(kickImmediate);
   }
 }
 
@@ -3379,7 +3676,7 @@ void luciole::DirectorySession::setVisibleEntries(std::vector<std::uint64_t> ids
     ids.resize(kMaxVisibleProbeEntries);
   }
   m_state->visibleEntries = std::move(ids);
-  if (m_state->canProbe() && m_state->probeUri.empty()) {
+  if (m_state->canProbe()) {
     m_state->syncProbe();
   }
 }
@@ -3392,7 +3689,17 @@ void luciole::DirectorySession::setProbePolicy(ProbePolicy policy) {
   if (policy.maxInterval < policy.minInterval) {
     policy.maxInterval = policy.minInterval;
   }
+  if (policy.fallbackMinInterval < std::chrono::milliseconds{10}) {
+    policy.fallbackMinInterval = std::chrono::milliseconds{10};
+  }
+  if (policy.fallbackMaxInterval < policy.fallbackMinInterval) {
+    policy.fallbackMaxInterval = policy.fallbackMinInterval;
+  }
   state->probePolicy = std::move(policy);
+  if (state->probePolicy.forceUnstamped) {
+    state->stampSupported = false;
+    state->lastStamp.reset();
+  }
   if (state->canProbe()) {
     state->syncProbe();
   }

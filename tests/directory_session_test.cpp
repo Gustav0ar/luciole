@@ -1566,6 +1566,191 @@ namespace {
       TEST_CHECK(netSession.snapshot().generation == settledGen);
     }
   }
+
+  void testUnstampedFallbackEnumeration(Pump& pump) {
+    Fixture fixture;
+    DirectorySession first;
+    DirectorySession second;
+    std::atomic<unsigned> firstProbes{0};
+    DirectorySession::ProbePolicy policy{
+        .networkCheck = [](const std::string&) { return true; },
+        .minInterval = 20ms,
+        .maxInterval = 40ms,
+        .fallbackMinInterval = 60ms,
+        .fallbackMaxInterval = 120ms,
+        .skipLocalMonitor = true,
+        .forceUnstamped = true,
+        .onProbe = [&firstProbes] { ++firstProbes; },
+    };
+    first.setProbePolicy(policy);
+    policy.onProbe = {};
+    second.setProbePolicy(policy);
+
+    first.open(fixture.location());
+    second.open(fixture.location());
+    ready(pump, first);
+    ready(pump, second);
+    TEST_CHECK(first.snapshot().entries.empty() && second.snapshot().entries.empty());
+
+    // Empty unstamped folders still poll via the slower shared fallback enumeration and notice new files.
+    first.setPollingActive(true);
+    second.setPollingActive(true);
+    fixture.write("added-to-empty.txt", "first");
+    pump.until([&] { return hasEntry(first, "added-to-empty.txt") && hasEntry(second, "added-to-empty.txt"); });
+    TEST_CHECK(firstProbes.load() >= 1);
+
+    // Populated unstamped folders also notice subsequent creations and deletions without F5.
+    fixture.write("added-to-populated.txt", "second");
+    pump.until([&] { return hasEntry(first, "added-to-populated.txt") && hasEntry(second, "added-to-populated.txt"); });
+    fs::remove(fixture.path / "added-to-empty.txt");
+    pump.until([&] { return !hasEntry(first, "added-to-empty.txt") && !hasEntry(second, "added-to-empty.txt"); });
+
+    // Unchanged fallback enumerations must not republish entries or bump generation.
+    const auto stableGenFirst = first.snapshot().generation;
+    const auto stableGenSecond = second.snapshot().generation;
+    const auto quietEnd = std::chrono::steady_clock::now() + 180ms;
+    pump.until([&quietEnd] { return std::chrono::steady_clock::now() >= quietEnd; });
+    TEST_CHECK(first.snapshot().generation == stableGenFirst && second.snapshot().generation == stableGenSecond);
+  }
+
+  void testMultiViewportChildRotation(Pump& pump) {
+    Fixture fixture;
+    constexpr std::size_t kTotal = 64;
+    for (std::size_t i = 0; i < kTotal; ++i) {
+      fixture.write(std::format("item-{:02}.txt", i), "abc");
+    }
+
+    DirectorySession first;
+    DirectorySession second;
+    const DirectorySession::ProbePolicy policy{
+        .networkCheck = [](const std::string&) { return true; },
+        .minInterval = 15ms,
+        .maxInterval = 30ms,
+        .fallbackMinInterval = 60'000ms,
+        .fallbackMaxInterval = 60'000ms,
+        .skipLocalMonitor = true,
+        .forceUnstamped = false,
+        .onProbe = {},
+    };
+    first.setProbePolicy(policy);
+    second.setProbePolicy(policy);
+    first.open(fixture.location());
+    second.open(fixture.location());
+    ready(pump, first);
+    ready(pump, second);
+
+    // Two panes tracking 32 disjoint entries each must rotate across all 64 entries instead of dropping half.
+    std::vector<std::uint64_t> firstVisible;
+    std::vector<std::uint64_t> secondVisible;
+    firstVisible.reserve(32);
+    secondVisible.reserve(32);
+    for (std::size_t i = 0; i < 32; ++i) {
+      firstVisible.push_back(entry(first, std::format("item-{:02}.txt", i)).id);
+      secondVisible.push_back(entry(second, std::format("item-{:02}.txt", i + 32)).id);
+    }
+    first.setVisibleEntries(std::move(firstVisible));
+    second.setVisibleEntries(std::move(secondVisible));
+    first.setPollingActive(true);
+    second.setPollingActive(true);
+
+    // Edit the last tracked entry in each pane (indices 31 and 63, previously truncated past 16 per pane).
+    for (const auto* name : {"item-31.txt", "item-63.txt"}) {
+      std::ofstream out(fixture.path / name, std::ios::binary | std::ios::app);
+      out << "def";
+    }
+    pump.until([&] { return entry(first, "item-31.txt").size == 6 && entry(second, "item-63.txt").size == 6; });
+  }
+
+  void testCatalogueForcedFactDeferral(Pump& pump) {
+    Fixture fixture;
+    for (int i = 0; i < 520; ++i) {
+      fixture.write(std::format("file-{:04}.txt", i), "abc");
+    }
+
+    DirectorySession session;
+    session.setCatalogueEnabled(true);
+    session.setProbePolicy({
+        .networkCheck = [](const std::string&) { return true; },
+        .minInterval = 60'000ms,
+        .maxInterval = 60'000ms,
+        .fallbackMinInterval = 60'000ms,
+        .fallbackMaxInterval = 60'000ms,
+        .skipLocalMonitor = true,
+        .forceUnstamped = false,
+        .onProbe = {},
+    });
+    session.open(fixture.location());
+    ready(pump, session);
+    TEST_CHECK(session.snapshot().entries.isCatalogue());
+
+    std::size_t targetIndex = session.snapshot().entries.size();
+    for (std::size_t i = 0; i < session.snapshot().entries.size(); ++i) {
+      if (session.snapshot().entries.brief(i).name == "file-0000.txt") {
+        targetIndex = i;
+        break;
+      }
+    }
+    TEST_CHECK(targetIndex < session.snapshot().entries.size());
+    session.requestMetadata(targetIndex, session.snapshot().entries.brief(targetIndex).id);
+    pump.until([&] {
+      const auto* known = session.snapshot().entries.known(targetIndex);
+      return known != nullptr && known->size == 3;
+    });
+
+    {
+      std::ofstream out(fixture.path / "file-0000.txt", std::ios::binary | std::ios::trunc);
+      out << "123456789";
+    }
+    // Start a targeted catalogue metadata refresh, then defer updates before it finishes.
+    session.revalidateChildren({"file-0000.txt"}, true);
+    session.setUpdatesDeferred(true);
+    const auto holdEnd = std::chrono::steady_clock::now() + 140ms;
+    pump.until([&holdEnd] { return std::chrono::steady_clock::now() >= holdEnd; });
+    const auto* held = session.snapshot().entries.known(targetIndex);
+    TEST_CHECK(held != nullptr && held->size == 3);
+
+    session.setUpdatesDeferred(false);
+    pump.until([&] {
+      const auto* refreshed = session.snapshot().entries.known(targetIndex);
+      return refreshed != nullptr && refreshed->size == 9;
+    });
+  }
+
+  void testSymlinkSilentRevalidation(Pump& pump) {
+    Fixture fixture;
+    Fixture external;
+    const auto targetDir = external.path / "created-later";
+    fixture.write("keep.txt", "ok");
+    fs::create_symlink(targetDir, fixture.path / "link");
+
+    DirectorySession session;
+    session.setProbePolicy({
+        .networkCheck = [](const std::string&) { return true; },
+        .minInterval = 60'000ms,
+        .maxInterval = 60'000ms,
+        .fallbackMinInterval = 60'000ms,
+        .fallbackMaxInterval = 60'000ms,
+        .skipLocalMonitor = true,
+        .forceUnstamped = false,
+        .onProbe = {},
+    });
+    session.open(fixture.location());
+    ready(pump, session);
+    const auto initialSettle = std::chrono::steady_clock::now() + 80ms;
+    pump.until([&initialSettle] { return std::chrono::steady_clock::now() >= initialSettle; });
+    TEST_CHECK(hasEntry(session, "link") && !linksToDirectory(session, "link"));
+
+    // Creating the symlink's target directory outside this folder leaves the listing unchanged, yet silent
+    // revalidation must recheck link targets and update linksToDirectory.
+    fs::create_directory(targetDir);
+    session.revalidate();
+    pump.until([&] { return linksToDirectory(session, "link"); });
+
+    // Removing the target directory must flip it back to dangling on the next silent revalidation.
+    fs::remove(targetDir);
+    session.revalidate();
+    pump.until([&] { return !linksToDirectory(session, "link"); });
+  }
 } // namespace
 
 int main() {
@@ -1607,6 +1792,10 @@ int main() {
     testNetworkFilesystem();
     testFocusedStampPollingAndIdentityPreservation(pump);
     testVisiblePollingDeferralAndInPlaceEdits(pump);
+    testUnstampedFallbackEnumeration(pump);
+    testMultiViewportChildRotation(pump);
+    testCatalogueForcedFactDeferral(pump);
+    testSymlinkSilentRevalidation(pump);
     testSlowLinkTarget(pump);
     testDeferredSniffing(pump);
     testBrowseCatalogue(pump);

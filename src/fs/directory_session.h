@@ -53,7 +53,10 @@ namespace luciole {
       std::function<bool(const std::string& path)> networkCheck;
       std::chrono::milliseconds minInterval = std::chrono::seconds(1);
       std::chrono::milliseconds maxInterval = std::chrono::seconds(5);
+      std::chrono::milliseconds fallbackMinInterval = std::chrono::seconds(10);
+      std::chrono::milliseconds fallbackMaxInterval = std::chrono::seconds(30);
       bool skipLocalMonitor = false;
+      bool forceUnstamped = false;
       std::function<void()> onProbe;
     };
 
