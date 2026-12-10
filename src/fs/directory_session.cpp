@@ -128,19 +128,60 @@ namespace {
   // Upper cap for slow-server backoff and focused idle window on systemd automounts so idle expiry still triggers.
   constexpr std::chrono::milliseconds kMaxSlowProbeInterval{30'000};
   constexpr std::chrono::milliseconds kMaxSlowFallbackInterval{60'000};
+  constexpr std::chrono::milliseconds kMaxSlowReconcileInterval{120'000};
   constexpr std::chrono::seconds kAutomountIdleWindow{60};
   constexpr std::chrono::milliseconds kUnstampedFocusCooldown{5'000};
-  // Bounds incremental single-entry patching, visible-child in-place edit probes, and unstamped fallback enumeration.
+  // Bounds incremental single-entry patching, visible-child in-place edit probes, and fallback enumeration.
   constexpr std::size_t kMaxIncrementalBatch = 32;
   constexpr std::size_t kMaxVisibleProbeEntries = 32;
   constexpr std::size_t kMaxCombinedProbeEntries = 512;
   constexpr std::size_t kMaxChildrenPerProbe = 8;
-  constexpr std::size_t kMaxFallbackEnumEntries = 10'000;
+  constexpr std::size_t kMaxFallbackEnumEntries = 200'000;
   constexpr std::array<std::chrono::milliseconds, 3> kProbeErrorBackoff{
       std::chrono::seconds(5), std::chrono::seconds(15), std::chrono::seconds(30)
   };
 
   enum class ProbeStatus : std::uint8_t { Ok, Failed, Unmounted };
+
+  // Order-independent 128-bit streaming multiset digest plus exact count of directory child names (24 bytes total).
+  luciole::DirectoryStamp staticDirectoryStamp() {
+    luciole::DirectoryStamp stamp;
+    stamp.etag = "static";
+    return stamp;
+  }
+
+  struct NameFingerprint {
+    std::size_t count = 0;
+    std::uint64_t xorHash = 0;
+    std::uint64_t sumHash = 0;
+
+    bool operator==(const NameFingerprint&) const = default;
+
+    void add(std::string_view name) noexcept {
+      std::uint64_t hash = 14695981039346656037ULL;
+      for (const unsigned char ch : name) {
+        hash ^= ch;
+        hash *= 1099511628211ULL;
+      }
+      const auto mix = [](std::uint64_t value) noexcept {
+        value += 0x9e3779b97f4a7c15ULL;
+        value = (value ^ (value >> 30U)) * 0xbf58476d1ce4e5b9ULL;
+        value = (value ^ (value >> 27U)) * 0x94d049bb133111ebULL;
+        return value ^ (value >> 31U);
+      };
+      ++count;
+      xorHash ^= mix(hash);
+      sumHash += mix(hash ^ 0x517cc1b727220a95ULL);
+    }
+  };
+
+  NameFingerprint computeNamesFingerprint(const luciole::DirectoryEntries& entries) {
+    NameFingerprint result;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+      result.add(entries.brief(i).name);
+    }
+    return result;
+  }
 
   struct ChildObservation {
     std::string name;
@@ -725,6 +766,8 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
   DirectorySession::ProbePolicy probePolicy;
   std::optional<DirectoryStamp> lastStamp;
   bool stampSupported = true;
+  NameFingerprint namesFingerprint;
+  bool namesFingerprintValid = false;
   std::chrono::steady_clock::time_point lastChecked;
   std::chrono::steady_clock::time_point automountActiveUntil;
   std::chrono::steady_clock::time_point scanStarted;
@@ -767,13 +810,29 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
   void stopProbe() { unregisterProbe(); }
 
   void updateStamp(const DirectoryStamp& stamp) {
-    stampSupported = !probePolicy.forceUnstamped && stamp.usable();
-    if (stampSupported) {
-      lastStamp = stamp;
-    } else {
+    if (probePolicy.forceStaticStamp) {
+      stampSupported = true;
+      lastStamp = staticDirectoryStamp();
+    } else if (probePolicy.forceUnstamped) {
+      stampSupported = false;
       lastStamp.reset();
+    } else {
+      stampSupported = stamp.usable();
+      if (stampSupported) {
+        lastStamp = stamp;
+      } else {
+        lastStamp.reset();
+      }
     }
     syncProbe();
+  }
+
+  const NameFingerprint& currentNamesFingerprint() {
+    if (!namesFingerprintValid) {
+      namesFingerprint = computeNamesFingerprint(snapshot.entries);
+      namesFingerprintValid = true;
+    }
+    return namesFingerprint;
   }
 
   std::vector<std::string> collectProbeChildNames() const {
@@ -822,56 +881,47 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
 
   void handleProbeResult(
       ProbeStatus status, const std::optional<DirectoryStamp>& stamp, const std::vector<ChildObservation>& observations,
-      bool enumerated, bool enumerationComplete, const std::vector<std::string>& enumeratedNames, bool& detectedChange
+      bool enumerated, bool enumerationComplete, const NameFingerprint& enumeratedFingerprint, bool& detectedChange,
+      bool& stampChanged, bool& nonAuthoritativeStamp
   ) {
     const auto now = std::chrono::steady_clock::now();
     lastChecked = now;
     if (status == ProbeStatus::Unmounted || status == ProbeStatus::Failed) {
       return;
     }
+    bool stampMatched = false;
     if (!probePolicy.forceUnstamped && stamp && stamp->usable()) {
       if (!lastStamp) {
         lastStamp = *stamp;
       } else if (*stamp != *lastStamp) {
         automountActiveUntil = now + kAutomountIdleWindow;
         detectedChange = true;
+        stampChanged = true;
         begin(true);
         return;
+      } else {
+        stampMatched = true;
       }
-    } else if (stamp) {
+    } else if (stamp && !probePolicy.forceStaticStamp) {
       stampSupported = false;
       lastStamp.reset();
     }
     if (snapshot.status != DirectoryStatus::Ready || (scan && scan->enumerating) || patchRunning) {
       return;
     }
-    if (enumerated) {
-      bool structuralEnumChange = false;
-      for (const auto& name : enumeratedNames) {
-        if (!identities.findIndex(name)) {
-          structuralEnumChange = true;
-          break;
-        }
+    const bool canCompareFingerprint = enumerated
+        && enumerationComplete
+        && (entryLimit == 0
+            || snapshot.entries.size() < entryLimit
+            || enumeratedFingerprint.count < snapshot.entries.size());
+    if (canCompareFingerprint && enumeratedFingerprint != currentNamesFingerprint()) {
+      if (stampMatched) {
+        nonAuthoritativeStamp = true;
       }
-      if (!structuralEnumChange && enumerationComplete) {
-        if (entryLimit == 0 || snapshot.entries.size() < entryLimit) {
-          structuralEnumChange = enumeratedNames.size() != snapshot.entries.size();
-        } else {
-          std::unordered_set<std::string_view> present(enumeratedNames.begin(), enumeratedNames.end());
-          for (std::size_t i = 0; i < snapshot.entries.size(); ++i) {
-            if (!present.contains(snapshot.entries.brief(i).name)) {
-              structuralEnumChange = true;
-              break;
-            }
-          }
-        }
-      }
-      if (structuralEnumChange) {
-        automountActiveUntil = now + kAutomountIdleWindow;
-        detectedChange = true;
-        begin(true);
-        return;
-      }
+      automountActiveUntil = now + kAutomountIdleWindow;
+      detectedChange = true;
+      begin(true);
+      return;
     }
     if (observations.empty()) {
       return;
@@ -2684,6 +2734,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     lastPublished = now;
     const auto replaced = snapshot.entries.size();
     snapshot.entries = std::move(nextEntries);
+    namesFingerprintValid = false;
     const bool acknowledgeAdditions = haveListing && monitor && !error;
     if (!unannouncedIds.empty() || acknowledgeAdditions) {
       auto pending = std::move(unannouncedIds);
@@ -2777,8 +2828,10 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
     bool anyUnstamped = false;
     bool allKnownUnstamped = false;
     bool forceUnstamped = false;
+    bool forceStaticStamp = false;
     bool enumerateFallback = false;
     std::vector<std::string> childNames;
+    std::unordered_set<std::string, NameHash, std::equal_to<>> wantedChildren;
     std::size_t nextCursor = 0;
     bool cancelled = false;
     bool probedChildren = false;
@@ -2786,7 +2839,7 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
     bool enumerationComplete = false;
     ProbeStatus status = ProbeStatus::Failed;
     std::optional<luciole::DirectoryStamp> stamp;
-    std::vector<std::string> enumeratedNames;
+    NameFingerprint nameFingerprint;
     std::vector<ChildObservation> observations;
   };
 
@@ -2830,11 +2883,11 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       if (name.empty() || name == "." || name == "..") {
         continue;
       }
-      if (job.enumeratedNames.size() >= kMaxFallbackEnumEntries) {
+      if (job.nameFingerprint.count >= kMaxFallbackEnumEntries) {
         job.enumerationComplete = false;
         break;
       }
-      job.enumeratedNames.emplace_back(name);
+      job.nameFingerprint.add(name);
     }
     ::closedir(dir);
   }
@@ -2862,7 +2915,13 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       return;
     }
     job.status = ProbeStatus::Ok;
-    job.stamp = job.forceUnstamped ? luciole::DirectoryStamp{} : luciole::readStatxStamp(info);
+    if (job.forceStaticStamp) {
+      job.stamp = staticDirectoryStamp();
+    } else if (job.forceUnstamped) {
+      job.stamp = luciole::DirectoryStamp{};
+    } else {
+      job.stamp = luciole::readStatxStamp(info);
+    }
     const bool needFallbackEnum = job.enumerateFallback && (!job.stamp || !job.stamp->usable());
     const bool needChildren = shouldProbeChildren(job);
     if ((!needFallbackEnum && !needChildren) || g_cancellable_is_cancelled(cancellable) != FALSE) {
@@ -2917,6 +2976,7 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       job.status = ProbeStatus::Failed;
       return;
     }
+    job.status = ProbeStatus::Ok;
     job.enumerated = true;
     job.enumerationComplete = true;
     for (;;) {
@@ -2942,16 +3002,17 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       if (name == "." || name == "..") {
         continue;
       }
-      if (job.enumeratedNames.size() >= kMaxFallbackEnumEntries) {
+      if (job.nameFingerprint.count >= kMaxFallbackEnumEntries) {
         job.enumerationComplete = false;
         break;
       }
-      job.enumeratedNames.emplace_back(name);
-      job.observations.push_back(observeInfoChild(std::string(name), childInfo.get()));
+      job.nameFingerprint.add(name);
+      if (job.wantedChildren.contains(name)) {
+        job.observations.push_back(observeInfoChild(std::string(name), childInfo.get()));
+      }
     }
     g_file_enumerator_close(enumerator.get(), nullptr, nullptr);
-    if (job.status != ProbeStatus::Failed && !job.cancelled) {
-      job.status = ProbeStatus::Ok;
+    if (job.status == ProbeStatus::Ok && !job.cancelled && !job.stamp.has_value()) {
       job.stamp = luciole::DirectoryStamp{};
     }
   }
@@ -2977,8 +3038,18 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
         return;
       }
       job.status = ProbeStatus::Ok;
-      job.stamp = job.forceUnstamped ? luciole::DirectoryStamp{} : readInfoStamp(info.get(), false);
-      if (job.enumerateFallback && (!job.stamp || !job.stamp->usable())) {
+      if (job.forceStaticStamp) {
+        job.stamp = staticDirectoryStamp();
+      } else if (job.forceUnstamped) {
+        job.stamp = luciole::DirectoryStamp{};
+      } else {
+        job.stamp = readInfoStamp(info.get(), false);
+      }
+      const bool stampChangedForAll = job.stamp
+          && job.stamp->usable()
+          && !job.anyUnstamped
+          && std::ranges::none_of(job.knownStamps, [&](const auto& known) { return known == *job.stamp; });
+      if (job.enumerateFallback && !stampChangedForAll) {
         probeGvfsFallbackEnum(folder.get(), job, cancellable);
         return;
       }
@@ -3033,6 +3104,7 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
     std::chrono::steady_clock::time_point nextFallbackAt;
     std::chrono::milliseconds fallbackInterval{std::chrono::seconds(10)};
     std::chrono::milliseconds lastFallbackDuration{0};
+    bool stampNonAuthoritative = false;
     std::uint8_t probeErrors = 0;
     std::size_t childCursor = 0;
 
@@ -3075,26 +3147,36 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       std::chrono::milliseconds maxInterval{std::chrono::seconds(5)};
       std::chrono::milliseconds fallbackMinInterval{std::chrono::seconds(10)};
       std::chrono::milliseconds fallbackMaxInterval{std::chrono::seconds(30)};
+      std::chrono::milliseconds reconcileMinInterval{std::chrono::seconds(30)};
+      std::chrono::milliseconds reconcileMaxInterval{std::chrono::seconds(60)};
       bool allAutomount = true;
       bool anyUnstamped = false;
       bool allUnstamped = true;
       bool anyNeedsFastTick = false;
+      bool useProviderProbe = false;
+      bool fastFallbackMode = false;
+      bool wantsFallbackEnum = false;
       std::chrono::steady_clock::time_point maxAutomountUntil;
     };
 
     Cadence computeCadence(const std::vector<std::shared_ptr<State>>& active) const {
       Cadence cadence;
       bool first = true;
+      bool anyForceProvider = false;
       for (const auto& owner : active) {
         const auto minVal = owner->probePolicy.minInterval;
         const auto maxVal = owner->probePolicy.maxInterval;
         const auto fbMin = owner->probePolicy.fallbackMinInterval;
         const auto fbMax = owner->probePolicy.fallbackMaxInterval;
+        const auto recMin = owner->probePolicy.reconcileMinInterval;
+        const auto recMax = owner->probePolicy.reconcileMaxInterval;
         if (first) {
           cadence.minInterval = minVal;
           cadence.maxInterval = maxVal;
           cadence.fallbackMinInterval = fbMin;
           cadence.fallbackMaxInterval = fbMax;
+          cadence.reconcileMinInterval = recMin;
+          cadence.reconcileMaxInterval = recMax;
           cadence.maxAutomountUntil = owner->automountActiveUntil;
           first = false;
         } else {
@@ -3102,6 +3184,8 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
           cadence.maxInterval = std::min(cadence.maxInterval, maxVal);
           cadence.fallbackMinInterval = std::min(cadence.fallbackMinInterval, fbMin);
           cadence.fallbackMaxInterval = std::min(cadence.fallbackMaxInterval, fbMax);
+          cadence.reconcileMinInterval = std::min(cadence.reconcileMinInterval, recMin);
+          cadence.reconcileMaxInterval = std::min(cadence.reconcileMaxInterval, recMax);
           cadence.maxAutomountUntil = std::max(cadence.maxAutomountUntil, owner->automountActiveUntil);
         }
         if (!owner->automount) {
@@ -3115,15 +3199,21 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
         if (owner->stampSupported || owner->hasProbeChildren()) {
           cadence.anyNeedsFastTick = true;
         }
+        if (owner->probePolicy.forceProviderProbe) {
+          anyForceProvider = true;
+        }
       }
+      cadence.useProviderProbe = !nativePath || anyForceProvider;
+      cadence.fastFallbackMode = cadence.anyUnstamped || stampNonAuthoritative;
+      cadence.wantsFallbackEnum = cadence.fastFallbackMode || cadence.useProviderProbe;
       return cadence;
     }
 
     std::chrono::milliseconds effectiveFallbackDelay(const Cadence& cadence) const {
-      return std::clamp(
-          std::max(fallbackInterval, 10 * lastFallbackDuration), cadence.fallbackMinInterval,
-          std::max(cadence.fallbackMaxInterval, kMaxSlowFallbackInterval)
-      );
+      const auto minVal = cadence.fastFallbackMode ? cadence.fallbackMinInterval : cadence.reconcileMinInterval;
+      const auto maxVal = cadence.fastFallbackMode ? cadence.fallbackMaxInterval : cadence.reconcileMaxInterval;
+      const auto slowCap = cadence.fastFallbackMode ? kMaxSlowFallbackInterval : kMaxSlowReconcileInterval;
+      return std::clamp(std::max(fallbackInterval, 10 * lastFallbackDuration), minVal, std::max(maxVal, slowCap));
     }
 
     void schedule() {
@@ -3144,7 +3234,7 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
             std::max(probeInterval, 10 * lastProbeDuration), cadence.minInterval,
             std::max(cadence.maxInterval, kMaxSlowProbeInterval)
         );
-        if (cadence.anyUnstamped) {
+        if (cadence.wantsFallbackEnum) {
           const auto fbDelay = effectiveFallbackDelay(cadence);
           if (nextFallbackAt == std::chrono::steady_clock::time_point{}) {
             nextFallbackAt = now + fbDelay;
@@ -3186,8 +3276,7 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       }
     }
 
-    std::pair<std::vector<std::string>, std::size_t>
-    selectChildBatch(const std::vector<std::shared_ptr<State>>& active) const {
+    static std::vector<std::string> collectChildCandidates(const std::vector<std::shared_ptr<State>>& active) {
       std::vector<std::vector<std::string>> perSubscriber;
       perSubscriber.reserve(active.size());
       for (const auto& owner : active) {
@@ -3215,6 +3304,11 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
           break;
         }
       }
+      return candidates;
+    }
+
+    std::pair<std::vector<std::string>, std::size_t>
+    selectChildBatch(const std::vector<std::string>& candidates) const {
       if (candidates.empty()) {
         return {{}, childCursor};
       }
@@ -3224,7 +3318,7 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       std::vector<std::string> batch;
       batch.reserve(limit);
       for (std::size_t i = 0; i < limit; ++i) {
-        batch.push_back(std::move(candidates[idx]));
+        batch.push_back(candidates[idx]);
         idx = (idx + 1) % count;
       }
       return {std::move(batch), idx};
@@ -3249,16 +3343,19 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       cancellable.reset(g_cancellable_new());
 
       auto job = std::make_shared<ProbeJob>(location);
-      job->nativePath = nativePath;
+      job->nativePath = cadence.useProviderProbe ? std::nullopt : nativePath;
       job->allKnownUnstamped = cadence.allUnstamped;
-      const auto slack = std::min(std::chrono::milliseconds{500}, cadence.fallbackMinInterval / 2);
-      job->enumerateFallback = cadence.anyUnstamped
+      const auto fbMin = cadence.fastFallbackMode ? cadence.fallbackMinInterval : cadence.reconcileMinInterval;
+      const auto slack = std::min(std::chrono::milliseconds{500}, fbMin / 2);
+      job->enumerateFallback = cadence.wantsFallbackEnum
           && (!cadence.anyNeedsFastTick
-              || nextFallbackAt == std::chrono::steady_clock::time_point{}
-              || now + slack >= nextFallbackAt);
+              || (nextFallbackAt != std::chrono::steady_clock::time_point{} && now + slack >= nextFallbackAt));
       for (const auto& owner : active) {
         if (owner->probePolicy.forceUnstamped) {
           job->forceUnstamped = true;
+        }
+        if (owner->probePolicy.forceStaticStamp) {
+          job->forceStaticStamp = true;
         }
         if (owner->automount && owner->automountConfig && !job->mountConfig) {
           job->mountConfig = owner->automountConfig;
@@ -3274,9 +3371,16 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
           job->anyUnstamped = true;
         }
       }
-      auto [batch, nextCursor] = selectChildBatch(active);
+      const auto candidates = collectChildCandidates(active);
+      auto [batch, nextCursor] = selectChildBatch(candidates);
       job->childNames = std::move(batch);
       job->nextCursor = nextCursor;
+      if (job->enumerateFallback && !job->nativePath && !candidates.empty()) {
+        job->wantedChildren.reserve(candidates.size());
+        for (const auto& name : candidates) {
+          job->wantedChildren.insert(name);
+        }
+      }
 
       struct ProbeReply {
         std::weak_ptr<Entry> entry;
@@ -3367,20 +3471,32 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
       }
       probeErrors = 0;
       bool anyChanged = false;
+      bool anyStampChanged = false;
+      bool anyNonAuthoritative = false;
       for (const auto& owner : active) {
         owner->handleProbeResult(
-            job.status, job.stamp, job.observations, job.enumerated, job.enumerationComplete, job.enumeratedNames,
-            anyChanged
+            job.status, job.stamp, job.observations, job.enumerated, job.enumerationComplete, job.nameFingerprint,
+            anyChanged, anyStampChanged, anyNonAuthoritative
         );
+      }
+      bool promotedNonAuthoritative = false;
+      if (anyStampChanged) {
+        stampNonAuthoritative = false;
+      } else if (anyNonAuthoritative && !stampNonAuthoritative) {
+        stampNonAuthoritative = true;
+        promotedNonAuthoritative = true;
       }
       const auto remaining = liveSubscribers();
       const auto cadence = computeCadence(remaining.empty() ? active : remaining);
       probeInterval = anyChanged ? cadence.minInterval : std::min(probeInterval * 2, cadence.maxInterval);
+      const auto fbMin = cadence.fastFallbackMode ? cadence.fallbackMinInterval : cadence.reconcileMinInterval;
+      const auto fbMax = cadence.fastFallbackMode ? cadence.fallbackMaxInterval : cadence.reconcileMaxInterval;
       if (job.enumerated) {
         fallbackInterval =
-            anyChanged ? cadence.fallbackMinInterval : std::min(fallbackInterval * 2, cadence.fallbackMaxInterval);
+            (anyChanged || promotedNonAuthoritative) ? fbMin : std::clamp(fallbackInterval * 2, fbMin, fbMax);
         nextFallbackAt = now + effectiveFallbackDelay(cadence);
-      } else if (cadence.anyUnstamped && nextFallbackAt == std::chrono::steady_clock::time_point{}) {
+      } else if (cadence.wantsFallbackEnum && nextFallbackAt == std::chrono::steady_clock::time_point{}) {
+        fallbackInterval = fbMin;
         nextFallbackAt = now + effectiveFallbackDelay(cadence);
       }
       if (remaining.empty()) {
@@ -3410,15 +3526,24 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
     if (!entry) {
       entry = std::make_shared<Entry>(*state->snapshot.location);
       entry->probeInterval = state->probePolicy.minInterval;
-      entry->fallbackInterval = state->probePolicy.fallbackMinInterval;
+      entry->fallbackInterval =
+          state->stampSupported ? state->probePolicy.reconcileMinInterval : state->probePolicy.fallbackMinInterval;
     }
     entry->subscribers[state.get()] = state;
     if (kickImmediate) {
+      const auto now = std::chrono::steady_clock::now();
       entry->probeErrors = 0;
       entry->probeInterval = state->probePolicy.minInterval;
-      if (!state->stampSupported) {
+      if (!state->stampSupported || entry->stampNonAuthoritative) {
         entry->fallbackInterval = state->probePolicy.fallbackMinInterval;
-        entry->nextFallbackAt = std::chrono::steady_clock::now();
+        entry->nextFallbackAt = now;
+      } else if (!entry->nativePath || state->probePolicy.forceProviderProbe) {
+        if (now - state->lastChecked >= state->probePolicy.reconcileMinInterval) {
+          entry->fallbackInterval = state->probePolicy.reconcileMinInterval;
+          entry->nextFallbackAt = now;
+        } else if (entry->nextFallbackAt == std::chrono::steady_clock::time_point{}) {
+          entry->nextFallbackAt = now + state->probePolicy.reconcileMinInterval;
+        }
       }
       if (!entry->running) {
         entry->start();
@@ -3459,8 +3584,8 @@ struct luciole::DirectorySession::State::ProbeCoordinator {
     const auto cadence = entry->computeCadence(active);
     entry->probeErrors = 0;
     entry->probeInterval = cadence.minInterval;
-    entry->fallbackInterval = cadence.fallbackMinInterval;
-    if (cadence.anyUnstamped) {
+    entry->fallbackInterval = cadence.fastFallbackMode ? cadence.fallbackMinInterval : cadence.reconcileMinInterval;
+    if (cadence.wantsFallbackEnum) {
       entry->nextFallbackAt = std::chrono::steady_clock::now() + entry->effectiveFallbackDelay(cadence);
     }
   }
@@ -3517,6 +3642,8 @@ void luciole::DirectorySession::open(const Location& location) {
   state->deferredInvalidateFacts = false;
   state->lastStamp.reset();
   state->stampSupported = true;
+  state->namesFingerprint = {};
+  state->namesFingerprintValid = false;
   state->automountActiveUntil = std::chrono::steady_clock::now() + kAutomountIdleWindow;
   state->snapshot.location = location;
   state->snapshot.entries = {};
@@ -3695,8 +3822,17 @@ void luciole::DirectorySession::setProbePolicy(ProbePolicy policy) {
   if (policy.fallbackMaxInterval < policy.fallbackMinInterval) {
     policy.fallbackMaxInterval = policy.fallbackMinInterval;
   }
+  if (policy.reconcileMinInterval < std::chrono::milliseconds{10}) {
+    policy.reconcileMinInterval = std::chrono::milliseconds{10};
+  }
+  if (policy.reconcileMaxInterval < policy.reconcileMinInterval) {
+    policy.reconcileMaxInterval = policy.reconcileMinInterval;
+  }
   state->probePolicy = std::move(policy);
-  if (state->probePolicy.forceUnstamped) {
+  if (state->probePolicy.forceStaticStamp) {
+    state->stampSupported = true;
+    state->lastStamp = staticDirectoryStamp();
+  } else if (state->probePolicy.forceUnstamped) {
     state->stampSupported = false;
     state->lastStamp.reset();
   }

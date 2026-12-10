@@ -55,8 +55,12 @@ namespace luciole {
       std::chrono::milliseconds maxInterval = std::chrono::seconds(5);
       std::chrono::milliseconds fallbackMinInterval = std::chrono::seconds(10);
       std::chrono::milliseconds fallbackMaxInterval = std::chrono::seconds(30);
+      std::chrono::milliseconds reconcileMinInterval = std::chrono::seconds(30);
+      std::chrono::milliseconds reconcileMaxInterval = std::chrono::seconds(60);
       bool skipLocalMonitor = false;
       bool forceUnstamped = false;
+      bool forceStaticStamp = false;
+      bool forceProviderProbe = false;
       std::function<void()> onProbe;
     };
 

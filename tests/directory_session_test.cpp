@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <fcntl.h>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -1751,6 +1752,163 @@ namespace {
     session.revalidate();
     pump.until([&] { return !linksToDirectory(session, "link"); });
   }
+
+  void testGvfsProviderUnstampedFallback(Pump& pump) {
+    Fixture fixture;
+    DirectorySession first;
+    DirectorySession second;
+    std::atomic<unsigned> probeCount{0};
+    DirectorySession::ProbePolicy policy{
+        .networkCheck = [](const std::string&) { return true; },
+        .minInterval = 20ms,
+        .maxInterval = 40ms,
+        .fallbackMinInterval = 60ms,
+        .fallbackMaxInterval = 120ms,
+        .skipLocalMonitor = true,
+        .forceUnstamped = true,
+        .forceProviderProbe = true,
+        .onProbe = [&probeCount] { ++probeCount; },
+    };
+    first.setProbePolicy(policy);
+    policy.onProbe = {};
+    second.setProbePolicy(policy);
+
+    first.open(fixture.location());
+    second.open(fixture.location());
+    ready(pump, first);
+    ready(pump, second);
+    TEST_CHECK(first.snapshot().entries.empty() && second.snapshot().entries.empty());
+
+    // Exercises probeGvfs -> probeGvfsFallbackEnum directly for empty and populated unstamped provider folders.
+    first.setPollingActive(true);
+    second.setPollingActive(true);
+    fixture.write("added-to-empty.txt", "first");
+    pump.until([&] { return hasEntry(first, "added-to-empty.txt") && hasEntry(second, "added-to-empty.txt"); });
+    TEST_CHECK(probeCount.load() >= 1);
+
+    const auto watchedId = entry(first, "added-to-empty.txt").id;
+    first.setVisibleEntries({watchedId});
+    fixture.write("added-to-populated.txt", "second");
+    pump.until([&] { return hasEntry(first, "added-to-populated.txt") && hasEntry(second, "added-to-populated.txt"); });
+
+    // In-place edits on tracked visible children are observed without churn to the entry ID.
+    {
+      std::ofstream out(fixture.path / "added-to-empty.txt", std::ios::binary | std::ios::app);
+      out << "-edit";
+    }
+    pump.until([&] { return entry(first, "added-to-empty.txt").size == 10; });
+    TEST_CHECK(entry(first, "added-to-empty.txt").id == watchedId);
+
+    fs::remove(fixture.path / "added-to-empty.txt");
+    pump.until([&] { return !hasEntry(first, "added-to-empty.txt") && !hasEntry(second, "added-to-empty.txt"); });
+
+    // Unchanged provider fallback ticks must not bump generation.
+    const auto stableGenFirst = first.snapshot().generation;
+    const auto stableGenSecond = second.snapshot().generation;
+    const auto quietEnd = std::chrono::steady_clock::now() + 180ms;
+    pump.until([&quietEnd] { return std::chrono::steady_clock::now() >= quietEnd; });
+    TEST_CHECK(first.snapshot().generation == stableGenFirst && second.snapshot().generation == stableGenSecond);
+  }
+
+  void testUnstampedLargeDirectoryDeletion(Pump& pump) {
+    Fixture fixture;
+    constexpr std::size_t kTotal = 10'020;
+    const int dirfd = ::open(fixture.path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    TEST_CHECK(dirfd >= 0);
+    for (std::size_t i = 0; i < kTotal; ++i) {
+      const auto name = std::format("f{:05}.txt", i);
+      const int fd = ::openat(dirfd, name.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+      TEST_CHECK(fd >= 0);
+      ::close(fd);
+    }
+    ::close(dirfd);
+
+    // First verify native unstamped fallback catches deletions strictly past entry 10,000.
+    {
+      DirectorySession nativeSession;
+      nativeSession.setCatalogueEnabled(true);
+      nativeSession.setProbePolicy({
+          .networkCheck = [](const std::string&) { return true; },
+          .minInterval = 20ms,
+          .maxInterval = 40ms,
+          .fallbackMinInterval = 60ms,
+          .fallbackMaxInterval = 120ms,
+          .skipLocalMonitor = true,
+          .forceUnstamped = true,
+          .onProbe = {},
+      });
+      nativeSession.open(fixture.location());
+      ready(pump, nativeSession);
+      TEST_CHECK(nativeSession.snapshot().entries.size() == kTotal);
+      const std::string tailName(nativeSession.snapshot().entries.brief(10'015).name);
+      nativeSession.setPollingActive(true);
+      fs::remove(fixture.path / tailName);
+      pump.until([&] { return nativeSession.snapshot().entries.size() == kTotal - 1; });
+      TEST_CHECK(!hasEntry(nativeSession, tailName));
+    }
+
+    // Also verify the GIO provider fallback enumerator catches deletions strictly past entry 10,000.
+    {
+      DirectorySession providerSession;
+      providerSession.setCatalogueEnabled(true);
+      providerSession.setProbePolicy({
+          .networkCheck = [](const std::string&) { return true; },
+          .minInterval = 20ms,
+          .maxInterval = 40ms,
+          .fallbackMinInterval = 60ms,
+          .fallbackMaxInterval = 120ms,
+          .skipLocalMonitor = true,
+          .forceUnstamped = true,
+          .forceProviderProbe = true,
+          .onProbe = {},
+      });
+      providerSession.open(fixture.location());
+      ready(pump, providerSession);
+      TEST_CHECK(providerSession.snapshot().entries.size() == kTotal - 1);
+      const std::string tailName(providerSession.snapshot().entries.brief(10'010).name);
+      providerSession.setPollingActive(true);
+      fs::remove(fixture.path / tailName);
+      pump.until([&] { return providerSession.snapshot().entries.size() == kTotal - 2; });
+      TEST_CHECK(!hasEntry(providerSession, tailName));
+    }
+  }
+
+  void testProviderStaticStampReconciliation(Pump& pump) {
+    Fixture fixture;
+    fixture.write("seed.txt", "abc");
+
+    DirectorySession session;
+    session.setProbePolicy({
+        .networkCheck = [](const std::string&) { return true; },
+        .minInterval = 20ms,
+        .maxInterval = 40ms,
+        .fallbackMinInterval = 40ms,
+        .fallbackMaxInterval = 80ms,
+        .reconcileMinInterval = 60ms,
+        .reconcileMaxInterval = 120ms,
+        .skipLocalMonitor = true,
+        .forceStaticStamp = true,
+        .forceProviderProbe = true,
+        .onProbe = {},
+    });
+    session.open(fixture.location());
+    ready(pump, session);
+    TEST_CHECK(hasEntry(session, "seed.txt"));
+
+    // A provider reporting a present but static folder stamp still discovers externally added and removed files.
+    session.setPollingActive(true);
+    fixture.write("external-added.txt", "hello");
+    pump.until([&] { return hasEntry(session, "external-added.txt"); });
+
+    fs::remove(fixture.path / "seed.txt");
+    pump.until([&] { return !hasEntry(session, "seed.txt"); });
+
+    // Unchanged reconciliation ticks must not republish entries or bump generation.
+    const auto stableGen = session.snapshot().generation;
+    const auto quietEnd = std::chrono::steady_clock::now() + 180ms;
+    pump.until([&quietEnd] { return std::chrono::steady_clock::now() >= quietEnd; });
+    TEST_CHECK(session.snapshot().generation == stableGen);
+  }
 } // namespace
 
 int main() {
@@ -1796,6 +1954,9 @@ int main() {
     testMultiViewportChildRotation(pump);
     testCatalogueForcedFactDeferral(pump);
     testSymlinkSilentRevalidation(pump);
+    testGvfsProviderUnstampedFallback(pump);
+    testUnstampedLargeDirectoryDeletion(pump);
+    testProviderStaticStampReconciliation(pump);
     testSlowLinkTarget(pump);
     testDeferredSniffing(pump);
     testBrowseCatalogue(pump);
