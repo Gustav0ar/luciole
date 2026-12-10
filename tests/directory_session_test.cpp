@@ -1878,30 +1878,52 @@ namespace {
     fixture.write("seed.txt", "abc");
 
     DirectorySession session;
-    session.setProbePolicy({
-        .networkCheck = [](const std::string&) { return true; },
-        .minInterval = 20ms,
-        .maxInterval = 40ms,
-        .fallbackMinInterval = 40ms,
-        .fallbackMaxInterval = 80ms,
-        .reconcileMinInterval = 60ms,
-        .reconcileMaxInterval = 120ms,
-        .skipLocalMonitor = true,
-        .forceStaticStamp = true,
-        .forceProviderProbe = true,
-        .onProbe = {},
-    });
+    auto makePolicy = [](bool staticStamp) {
+      return DirectorySession::ProbePolicy{
+          .networkCheck = [](const std::string&) { return true; },
+          .minInterval = 20ms,
+          .maxInterval = 40ms,
+          .fallbackMinInterval = 40ms,
+          .fallbackMaxInterval = 80ms,
+          .reconcileMinInterval = 500ms,
+          .reconcileMaxInterval = 1000ms,
+          .skipLocalMonitor = true,
+          .forceStaticStamp = staticStamp,
+          .forceProviderProbe = true,
+          .onProbe = {},
+      };
+    };
+    session.setProbePolicy(makePolicy(true));
     session.open(fixture.location());
     ready(pump, session);
     TEST_CHECK(hasEntry(session, "seed.txt"));
 
-    // A provider reporting a present but static folder stamp still discovers externally added and removed files.
+    // First external change is caught via slow reconciliation and promotes the session to the faster fallback cadence.
     session.setPollingActive(true);
-    fixture.write("external-added.txt", "hello");
-    pump.until([&] { return hasEntry(session, "external-added.txt"); });
+    fixture.write("external-added-1.txt", "hello");
+    pump.until([&] { return hasEntry(session, "external-added-1.txt"); });
 
-    fs::remove(fixture.path / "seed.txt");
-    pump.until([&] { return !hasEntry(session, "seed.txt"); });
+    // The promoted cadence must survive the single-pane silent rescan (which unsubscribes and recreates the entry).
+    const auto secondStart = std::chrono::steady_clock::now();
+    fixture.write("external-added-2.txt", "world");
+    pump.until([&] { return hasEntry(session, "external-added-2.txt"); });
+    const auto secondElapsed = std::chrono::steady_clock::now() - secondStart;
+    TEST_CHECK(secondElapsed < 320ms);
+
+    // Observing a real directory stamp change must reset the learned non-authoritative state back to slow cadence.
+    fixture.write("real-stamp-change.txt", "sync");
+    session.setProbePolicy(makePolicy(false));
+    pump.until([&] { return hasEntry(session, "real-stamp-change.txt"); });
+
+    // Re-enabling a static stamp after the reset must wait for reconcileMinInterval rather than fallbackMinInterval.
+    session.setPollingActive(false);
+    session.setProbePolicy(makePolicy(true));
+    session.setPollingActive(true);
+    fixture.write("after-reset.txt", "later");
+    const auto earlyEnd = std::chrono::steady_clock::now() + 200ms;
+    pump.until([&earlyEnd] { return std::chrono::steady_clock::now() >= earlyEnd; });
+    TEST_CHECK(!hasEntry(session, "after-reset.txt"));
+    pump.until([&] { return hasEntry(session, "after-reset.txt"); });
 
     // Unchanged reconciliation ticks must not republish entries or bump generation.
     const auto stableGen = session.snapshot().generation;
