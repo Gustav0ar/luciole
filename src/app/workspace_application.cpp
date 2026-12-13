@@ -105,7 +105,8 @@ WorkspaceApplication::WorkspaceApplication(
         cancelSessionSave();
         m_preserveSaved = false;
         if (m_defaults.restoreLastWindow) {
-          sessionChanged(browsingWindow());
+          // Supersede any pending clear from when restoration was disabled.
+          saveWindow(browsingWindow());
         } else {
           m_restoreWindow.reset();
           m_pins.saveWindows({});
@@ -201,14 +202,6 @@ WorkspaceApplication::WorkspaceApplication(
     }
   });
   m_pins.setChangedCallback([this] {
-    // A new save error gets another chance after the normal quiet period. An identical error won't notify again.
-    if (!m_pins.sessionError().empty() && !m_sessionTimer.active() && !m_pins.pending()) {
-      if (m_defaults.restoreLastWindow) {
-        sessionChanged(browsingWindow());
-      } else if (browsingWindow()) {
-        m_sessionTimer.start(kSessionQuietPeriod, [this] { m_pins.saveWindows({}); });
-      }
-    }
     for (auto& [id, page] : m_pages) {
       (void)id;
       page->placesChanged();

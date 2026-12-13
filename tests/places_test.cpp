@@ -1,5 +1,7 @@
 #include "browser/places.h"
+#include "core/timer_manager.h"
 #include "event_loop/glib_poll_source.h"
+#include "fs/atomic_file.h"
 #include "fs/gio_interop.h"
 #include "test_check.h"
 
@@ -9,6 +11,7 @@
 #include <fstream>
 #include <print>
 #include <stdexcept>
+#include <thread>
 
 namespace {
   namespace fs = std::filesystem;
@@ -433,12 +436,16 @@ namespace {
     service.saveWindows({});
     pump.ready(service);
     TEST_CHECK(!service.sessionError().empty() && changes == 1);
+    auto& timers = TimerManager::instance();
+    const auto firstRetry = timers.pollTimeoutMs();
+    TEST_CHECK(firstRetry > 0);
     service.saveWindows({});
     pump.ready(service);
-    TEST_CHECK(changes == 1);
+    TEST_CHECK(changes == 1 && timers.pollTimeoutMs() > firstRetry);
     fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write);
     service.saveWindows({});
     pump.ready(service);
+    TEST_CHECK(timers.pollTimeoutMs() == -1);
     TEST_CHECK(service.sessionError().empty() && changes == 2 && state.load() && state.state().windows.empty());
 
     // A pin edit submitted while a session write is running must see the new snapshot.
@@ -448,6 +455,17 @@ namespace {
     TEST_CHECK(
         state.load() && state.state().windows == windows && state.state().placeSeparators == std::vector<std::size_t>{1}
     );
+
+    // A chooser can hold the state lock past the normal write timeout during shutdown.
+    const auto held =
+        luciole::updateTextFileAtomic(path, [&](const auto&) -> std::expected<std::optional<std::string>, std::string> {
+          service.saveWindows({});
+          std::this_thread::sleep_for(std::chrono::milliseconds(250));
+          return std::nullopt;
+        });
+    TEST_CHECK(held.state == luciole::AtomicWriteState::Unchanged);
+    service.finishPendingWrites();
+    TEST_CHECK(!service.pending() && service.sessionError().empty() && state.load() && state.state().windows.empty());
   }
   void testSessionLoadFailure(const Fixture& fixture) {
     Pump pump;

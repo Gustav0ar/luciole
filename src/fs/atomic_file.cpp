@@ -225,8 +225,9 @@ namespace {
   }
 } // namespace
 
-luciole::AtomicWriteResult
-luciole::updateTextFileAtomic(const std::filesystem::path& path, const AtomicTransform& transform) {
+luciole::AtomicWriteResult luciole::updateTextFileAtomic(
+    const std::filesystem::path& path, const AtomicTransform& transform, std::chrono::milliseconds lockTimeout
+) {
   if (!path.is_absolute()
       || path.native().contains('\0')
       || path.filename().empty()
@@ -258,7 +259,7 @@ luciole::updateTextFileAtomic(const std::filesystem::path& path, const AtomicTra
   int locked = ::flock(lock.fd, LOCK_EX | LOCK_NB);
   if (locked < 0 && errno == EWOULDBLOCK) {
     using namespace std::chrono_literals;
-    const auto deadline = std::chrono::steady_clock::now() + 150ms;
+    const auto deadline = std::chrono::steady_clock::now() + lockTimeout;
     auto delay = 5ms;
     do {
       std::this_thread::sleep_until(std::min(deadline, std::chrono::steady_clock::now() + delay));
