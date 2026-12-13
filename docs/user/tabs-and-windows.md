@@ -59,6 +59,10 @@ Enable **Settings → General → Single Window**. Launching Luciole with a path
 
 ## Restore tabs
 
-Enable **Settings → General → Restore Tabs from Last Closed Window** to reopen the last closed window's tabs once, in a new window or on startup without a requested location. The saved session is used up when restored.
+Enable **Settings → General → Restore Tabs from Last Closed Window** to reopen your tabs, split panes and active folder when you start Luciole without a folder or open a new window. Each saved window reopens once. If you open a specific folder first, Luciole keeps the previous session until you change the new window.
+
+Luciole saves one window after 22 seconds without a tab, pane or folder change, or after one minute of continuous changes. Closing a window saves a remaining window if one is open. Quitting saves the focused window immediately. If the desktop disconnects, Luciole tries to finish the save before exiting.
+
+Closing the last tab of the last window clears the restored session. Turning off the setting also clears it.
 
 See [keyboard shortcuts](keybinds.md#tabs-and-windows) to change any shortcut.

@@ -150,6 +150,8 @@ public:
 
   luciole::BrowserSettings options() const;
   std::optional<luciole::Location> location() const;
+  const std::optional<luciole::Location>& sessionLocation() const;
+  void setLocationChangedCallback(std::function<void()> callback, std::optional<luciole::Location> requested);
   std::string title() const;
   std::optional<luciole::FileTooltipTarget> fileTooltipAt(float x, float y) const;
   void preferencesChanged(const std::string& error);
@@ -424,6 +426,9 @@ private:
   InputDispatcher* m_dispatcher;
   luciole::BrowserController m_browser;
   luciole::MillerColumns m_miller;
+  void reportLocation();
+  std::optional<luciole::Location> m_reportedLocation;
+  std::function<void()> m_locationChanged;
   MillerView* m_millerView = nullptr;
   VirtualGridView* m_regularList = nullptr;
   bool m_millerFocusPending = false;

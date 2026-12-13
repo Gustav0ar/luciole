@@ -3,6 +3,11 @@
 #include <algorithm>
 #include <cmath>
 
+void luciole::TabWorkspace::sessionChanged(WindowId id) const {
+  if (m_sessionChanged) {
+    m_sessionChanged(id);
+  }
+}
 luciole::WindowId luciole::TabWorkspace::addWindow() {
   const auto id = ++m_nextWindow;
   m_windows.emplace(id, TabWindow{});
@@ -33,6 +38,7 @@ luciole::TabId luciole::TabWorkspace::addTab(WindowId id, bool activate) {
   if (activate || !window.selected) {
     load(window, tab);
   }
+  sessionChanged(id);
   return tab;
 }
 std::optional<luciole::TabId> luciole::TabWorkspace::tabFor(TabId page) const {
@@ -72,8 +78,12 @@ bool luciole::TabWorkspace::select(WindowId id, TabId tab) {
   if (found == m_windows.end() || !std::ranges::contains(found->second.tabs, tab)) {
     return false;
   }
+  if (found->second.selected == tab) {
+    return true;
+  }
   save(found->second);
   load(found->second, tab);
+  sessionChanged(id);
   return true;
 }
 bool luciole::TabWorkspace::focus(WindowId id, TabId page) {
@@ -81,8 +91,12 @@ bool luciole::TabWorkspace::focus(WindowId id, TabId page) {
   if (found == m_windows.end() || (page != found->second.primary && page != found->second.secondary)) {
     return false;
   }
+  if (found->second.active == page) {
+    return true;
+  }
   found->second.active = page;
   save(found->second);
+  sessionChanged(id);
   return true;
 }
 void luciole::TabWorkspace::remove(TabWindow& window, TabId tab) {
@@ -105,6 +119,7 @@ bool luciole::TabWorkspace::close(TabId page) {
     m_layouts.erase(m_closed.front());
     m_closed.erase(m_closed.begin());
   }
+  sessionChanged(*id);
   return true;
 }
 bool luciole::TabWorkspace::reopen(WindowId id) {
@@ -120,6 +135,7 @@ bool luciole::TabWorkspace::reopen(WindowId id) {
   save(window);
   window.tabs.push_back(tab);
   load(window, tab);
+  sessionChanged(id);
   return true;
 }
 bool luciole::TabWorkspace::move(TabId page, WindowId destination, std::size_t index) {
@@ -129,8 +145,12 @@ bool luciole::TabWorkspace::move(TabId page, WindowId destination, std::size_t i
   }
   if (*origin == destination) {
     auto& tabs = m_windows.at(destination).tabs;
-    std::erase(tabs, *tab);
-    tabs.insert(tabs.begin() + static_cast<std::ptrdiff_t>(std::min(index, tabs.size())), *tab);
+    index = std::min(index, tabs.size() - 1);
+    if (tabs[index] != *tab) {
+      std::erase(tabs, *tab);
+      tabs.insert(tabs.begin() + static_cast<std::ptrdiff_t>(index), *tab);
+      sessionChanged(destination);
+    }
     return true;
   }
   remove(m_windows.at(*origin), *tab);
@@ -138,6 +158,7 @@ bool luciole::TabWorkspace::move(TabId page, WindowId destination, std::size_t i
   save(window);
   window.tabs.insert(window.tabs.begin() + static_cast<std::ptrdiff_t>(std::min(index, window.tabs.size())), *tab);
   load(window, *tab);
+  sessionChanged(destination);
   return true;
 }
 luciole::TabId luciole::TabWorkspace::addPane(WindowId id) {
@@ -149,6 +170,7 @@ luciole::TabId luciole::TabWorkspace::addPane(WindowId id) {
   found->second.secondary = page;
   found->second.active = page;
   save(found->second);
+  sessionChanged(id);
   return page;
 }
 bool luciole::TabWorkspace::unsplit(WindowId id) {
@@ -157,9 +179,13 @@ bool luciole::TabWorkspace::unsplit(WindowId id) {
     return false;
   }
   auto& window = found->second;
+  if (!window.secondary) {
+    return true;
+  }
   window.primary = window.active;
   window.secondary.reset();
   save(window);
+  sessionChanged(id);
   return true;
 }
 bool luciole::TabWorkspace::closePane(WindowId id, TabId page) {
@@ -176,6 +202,7 @@ bool luciole::TabWorkspace::closePane(WindowId id, TabId page) {
   window.secondary.reset();
   window.active = window.primary;
   save(window);
+  sessionChanged(id);
   return true;
 }
 std::optional<luciole::TabLayout> luciole::TabWorkspace::layout(TabId page) const {
@@ -192,6 +219,7 @@ bool luciole::TabWorkspace::swap(WindowId id) {
   }
   std::swap(found->second.primary, *found->second.secondary);
   save(found->second);
+  sessionChanged(id);
   return true;
 }
 bool luciole::TabWorkspace::resize(WindowId id, float value) {

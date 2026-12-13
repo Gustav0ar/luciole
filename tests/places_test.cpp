@@ -50,7 +50,7 @@ namespace {
       }
     }
     void ready(const luciole::PinService& service) {
-      until([&] { return !service.busy(); });
+      until([&] { return !service.pending(); });
       TEST_CHECK(service.editable());
     }
 
@@ -352,7 +352,7 @@ namespace {
     TEST_CHECK(service.add({fixture.pin("recreated")}, 0));
     pump.ready(service);
     TEST_CHECK(read(sharedPath).contains("recreated"));
-    TEST_CHECK(service.saveWindows(windows));
+    service.saveWindows(windows);
     pump.ready(service);
     TEST_CHECK(state.load() && state.state().windows == windows);
     const auto beforeUnsafe = service.bookmarks();
@@ -393,6 +393,100 @@ namespace {
     });
     dying->reload();
     pump.until([&] { return destroyed; });
+  }
+  void testSessionWrites(const Fixture& fixture) {
+    Pump pump;
+    const auto path = fixture.root / "sessions/state.toml";
+    luciole::PinService service(path, fixture.root / "pins/bookmarks", {});
+    service.reload();
+    pump.ready(service);
+    const std::vector<luciole::SavedWindow> windows{
+        {.tabs = {{.primary = fixture.location("home"), .secondary = std::nullopt}}}
+    };
+    // An unrelated session save queued behind a pin edit must not publish the old bookmark list.
+    bool editFinished = false;
+    service.setChangedCallback([&] {
+      if (!service.busy()) {
+        editFinished = true;
+      }
+    });
+    const auto home = std::ranges::find(service.bookmarks(), fixture.location("home"), &luciole::Bookmark::location);
+    TEST_CHECK(home != service.bookmarks().end() && service.setIcon(*home, "star"));
+    service.saveWindows(windows);
+    pump.ready(service);
+    TEST_CHECK(editFinished && std::ranges::any_of(service.bookmarks(), [](const auto& pin) {
+                 return pin.iconName == "star";
+               }));
+
+    int changes = 0;
+    service.setChangedCallback([&] { ++changes; });
+    service.saveWindows(windows);
+    TEST_CHECK(!service.pending());
+    service.saveWindows({});
+    TEST_CHECK(service.pending() && !service.busy());
+    service.saveWindows(windows);
+    pump.ready(service);
+    luciole::StateStore state(path);
+    TEST_CHECK(changes == 0 && state.load() && state.state().windows == windows);
+
+    fs::permissions(path, fs::perms::owner_read);
+    service.saveWindows({});
+    pump.ready(service);
+    TEST_CHECK(!service.sessionError().empty() && changes == 1);
+    service.saveWindows({});
+    pump.ready(service);
+    TEST_CHECK(changes == 1);
+    fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write);
+    service.saveWindows({});
+    pump.ready(service);
+    TEST_CHECK(service.sessionError().empty() && changes == 2 && state.load() && state.state().windows.empty());
+
+    // A pin edit submitted while a session write is running must see the new snapshot.
+    service.saveWindows(windows);
+    TEST_CHECK(service.addSeparator(1));
+    pump.ready(service);
+    TEST_CHECK(
+        state.load() && state.state().windows == windows && state.state().placeSeparators == std::vector<std::size_t>{1}
+    );
+  }
+  void testSessionLoadFailure(const Fixture& fixture) {
+    Pump pump;
+    const auto path = fixture.root / "unreadable/state.toml";
+    const std::vector<luciole::SavedWindow> windows{
+        {.tabs = {{.primary = fixture.location("home"), .secondary = std::nullopt}}}
+    };
+    luciole::StateStore state(path);
+    TEST_CHECK(state.load() && state.saveWindows(windows) == luciole::AtomicWriteState::Durable);
+    const auto valid = read(path);
+    luciole::PinService service(path, fixture.root / "unreadable/bookmarks", {});
+    service.reload();
+    pump.ready(service);
+    write(path, "schema_version = 999\n");
+    service.reload();
+    pump.until([&] { return !service.pending(); });
+    TEST_CHECK(!service.error().empty());
+    write(path, valid);
+    service.saveWindows({});
+    pump.until([&] { return !service.pending(); });
+    TEST_CHECK(service.sessionError().empty() && state.load() && state.state().windows.empty());
+
+    // An initial load failure must preserve the diagnostic and retry the read after repair.
+    write(path, "schema_version = 999\n");
+    luciole::PinService fresh(path, fixture.root / "unreadable/bookmarks", {});
+    fresh.reload();
+    fresh.saveWindows(windows);
+    pump.until([&] { return !fresh.pending(); });
+    TEST_CHECK(!fresh.error().empty() && fresh.sessionError() == fresh.error());
+    write(path, valid);
+    fresh.saveWindows({});
+    pump.until([&] { return !fresh.pending(); });
+    TEST_CHECK(fresh.sessionError().empty() && state.load() && state.state().windows.empty());
+
+    // Lose the display while a session write is in progress and a newer close is queued.
+    fresh.saveWindows(windows);
+    fresh.saveWindows({});
+    fresh.finishPendingWrites();
+    TEST_CHECK(!fresh.pending() && fresh.sessionError().empty() && state.load() && state.state().windows.empty());
   }
   std::size_t row(const luciole::PinService& service, const luciole::Location& location) {
     const auto found = std::ranges::find(service.bookmarks(), location, &luciole::Bookmark::location);
@@ -778,6 +872,8 @@ int main() {
     Fixture fixture;
     testSharedDocument(fixture);
     testPlacesAndPins(fixture);
+    testSessionWrites(fixture);
+    testSessionLoadFailure(fixture);
     testExistingNetworkLayout(fixture);
     testSeparators(fixture);
     testSeparatorConflicts(fixture);

@@ -47,10 +47,14 @@ namespace luciole {
     bool removeSeparator(std::size_t before);
     // Moves the separator in front of row `before` to sit in front of row `target` instead.
     bool moveSeparatorTo(std::size_t before, std::size_t target);
-    bool saveWindows(std::vector<SavedWindow> windows);
+    void saveWindows(std::vector<SavedWindow> windows);
+    // Terminal operation after display loss. Stop watches and finish pending writes without the Wayland loop.
+    void finishPendingWrites();
     bool contains(const Location& location) const;
     bool editable() const;
+    // Places editors wait for pin edits and reloads; shutdown waits for any pending session write too.
     bool busy() const;
+    bool pending() const;
     const std::vector<Bookmark>& bookmarks() const;
     const std::vector<UserPlace>& userPlaces() const;
     const std::string& error() const;

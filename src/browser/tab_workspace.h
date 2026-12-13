@@ -1,7 +1,9 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace luciole {
@@ -22,6 +24,8 @@ namespace luciole {
     static constexpr std::size_t tabLimit = 32;
     // Closed tabs keep their layouts until reopened or evicted.
     std::size_t openTabCount() const { return m_layouts.size() - m_closed.size(); }
+    // Reports changes to restorable layout, including the destination of a tab move.
+    void setSessionChangedCallback(std::function<void(WindowId)> callback) { m_sessionChanged = std::move(callback); }
     WindowId addWindow();
     // A background tab leaves the current tab and its split/focus untouched.
     // The first tab of an empty window is always activated.
@@ -46,6 +50,8 @@ namespace luciole {
     std::optional<TabId> other(WindowId id) const;
 
   private:
+    void sessionChanged(WindowId id) const;
+    std::function<void(WindowId)> m_sessionChanged;
     void save(TabWindow& window);
     void load(TabWindow& window, TabId tab);
     void remove(TabWindow& window, TabId tab);
