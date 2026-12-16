@@ -327,12 +327,20 @@ void luciole::FileIcon::doLayout(Renderer& renderer) {
       m_thumbnailPixels = pixels;
     }
   }
+  const bool sameItem = !std::exchange(m_newItem, false);
+  const bool waitingForThumbnail = sameItem
+      && m_texture.texture().valid()
+      && m_thumbnailVisible
+      && m_thumbnail
+      && !m_thumbnail->ready
+      && !m_thumbnail->pixels;
   const auto asset = m_prepared && m_prepared->pixels            ? m_prepared
       : m_thumbnailVisible && m_thumbnail && m_thumbnail->pixels ? m_thumbnail
+      : waitingForThumbnail                                      ? m_thumbnail
                                                                  : m_cache.request(m_source, pixels);
   m_asset = asset;
   // While the cell still shows the same item, its current artwork stays up until the replacement can be drawn.
-  updateArtwork(asset, !std::exchange(m_newItem, false));
+  updateArtwork(asset, sameItem);
   updateCheckerboard();
   const bool checkerReady = m_checkerTexture.empty() || m_checkerTexture.failed() || m_checkerTexture.texture().valid();
   if (m_pendingTexture.failed()) {
