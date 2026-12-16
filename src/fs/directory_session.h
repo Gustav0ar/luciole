@@ -48,7 +48,8 @@ namespace luciole {
     DirectorySession(DirectorySession&&) = delete;
     DirectorySession& operator=(DirectorySession&&) = delete;
 
-    // Optional test hooks: override network classification, probe interval bounds, probe counter, or local inotify.
+    // Optional test hooks: override network/automount classification, probe interval bounds, probe counter, or local
+    // inotify.
     struct ProbePolicy {
       std::function<bool(const std::string& path)> networkCheck;
       std::chrono::milliseconds minInterval = std::chrono::seconds(1);
@@ -61,6 +62,11 @@ namespace luciole {
       bool forceUnstamped = false;
       bool forceStaticStamp = false;
       bool forceProviderProbe = false;
+      bool forceAutomount = false;
+      // Thread-safe overrides copied into worker jobs for automount mount-state, device-ID, and silent-rescan testing.
+      std::function<bool()> automountMountedCheck = nullptr;
+      std::function<std::optional<std::uint64_t>()> probeDeviceOverride = nullptr;
+      std::function<std::optional<FileError>()> silentScanErrorOverride = nullptr;
       std::function<void()> onProbe;
     };
 
@@ -75,6 +81,8 @@ namespace luciole {
     void cancel();
     // True when a live OS or provider monitor reports changes without periodic checks.
     bool monitored() const;
+    // True when the open folder sits on a systemd automount.
+    bool automount() const;
     // Cached native folder device and inode, for symlink and bind-mount alias matching.
     std::optional<FolderIdentity> folderIdentity() const;
     // Enables periodic stamp and visible-child polling on unmonitored folders while visible.

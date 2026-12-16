@@ -216,7 +216,7 @@ void luciole::DirectoryTree::syncBranchPolling() {
   std::size_t active = 0;
   for (auto& [id, node] : m_nodes) {
     (void)id;
-    if (node->session.monitored()) {
+    if (node->session.monitored() || node->session.automount()) {
       node->session.setPollingActive(false);
       continue;
     }
