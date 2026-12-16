@@ -2032,6 +2032,7 @@ namespace {
     auto mounted = std::make_shared<std::atomic<bool>>(true);
     auto transientFailuresLeft = std::make_shared<std::atomic<int>>(0);
     auto transientTriggered = std::make_shared<std::atomic<int>>(0);
+    auto failUnsupported = std::make_shared<std::atomic<bool>>(false);
     std::atomic<int> probes{0};
 
     DirectorySession session;
@@ -2042,7 +2043,11 @@ namespace {
         .skipLocalMonitor = true,
         .forceAutomount = true,
         .automountMountedCheck = [mounted] { return mounted->load(); },
-        .silentScanErrorOverride = [transientFailuresLeft, transientTriggered] -> std::optional<luciole::FileError> {
+        .silentScanErrorOverride = [transientFailuresLeft, transientTriggered,
+                                    failUnsupported] -> std::optional<luciole::FileError> {
+          if (failUnsupported->load()) {
+            return luciole::FileError{luciole::FileErrorKind::Unsupported, "tree limit reached"};
+          }
           if (transientFailuresLeft->load() > 0 && transientFailuresLeft->fetch_sub(1) > 0) {
             transientTriggered->fetch_add(1);
             return luciole::FileError{luciole::FileErrorKind::Unavailable, "transient network stall"};
@@ -2073,6 +2078,12 @@ namespace {
     TEST_CHECK(session.snapshot().status == DirectoryStatus::Ready && !session.snapshot().error);
     TEST_CHECK(hasEntry(session, "after-patch.txt"));
     pump.until([&] { return hasEntry(session, "after-transient.txt"); });
+
+    // Permanent silent-rescan errors such as Unsupported (e.g. tree entry limit) must still surface as Error.
+    failUnsupported->store(true);
+    fixture.write("triggers-unsupported.txt", "limit");
+    pump.until([&] { return session.snapshot().status == DirectoryStatus::Error; });
+    TEST_CHECK(session.snapshot().error && session.snapshot().error->kind == luciole::FileErrorKind::Unsupported);
   }
 } // namespace
 

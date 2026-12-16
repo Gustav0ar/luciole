@@ -2734,9 +2734,9 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     if (scan->silent
         && error
         && snapshot.status == DirectoryStatus::Ready
-        && error->kind != FileErrorKind::Missing
-        && error->kind != FileErrorKind::Denied
-        && error->kind != FileErrorKind::NotDirectory) {
+        && (error->kind == FileErrorKind::Unavailable
+            || error->kind == FileErrorKind::NotMounted
+            || error->kind == FileErrorKind::Other)) {
       scan->enumerating = false;
       closeEnumerator(scan->enumerator.get());
       scan->enumerator.reset();
