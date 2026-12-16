@@ -362,7 +362,8 @@ namespace {
       for (std::size_t i = 0; i < left.items.size(); ++i) {
         const auto& li = left.items[i];
         const auto& ri = right.items[i];
-        if (li.offset != ri.offset
+        if (li.id != ri.id
+            || li.offset != ri.offset
             || li.length != ri.length
             || li.type != ri.type
             || li.hidden != ri.hidden
@@ -375,7 +376,7 @@ namespace {
       return true;
     }
     for (std::size_t i = 0; i < a.size(); ++i) {
-      if (!sameEntry(a[i], b[i])) {
+      if (a[i].id != b[i].id || !sameEntry(a[i], b[i])) {
         return false;
       }
     }
@@ -1005,7 +1006,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     const bool hadInvalidateFacts = std::exchange(deferredInvalidateFacts, false);
     if (hadDirty) {
       if (!scan || !scan->enumerating) {
-        begin(false, hadInvalidateFacts, true);
+        begin(snapshot.status == DirectoryStatus::Ready, true, true);
       }
       return;
     }
@@ -1419,7 +1420,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
             if (state->updatesDeferred) {
               state->dirty = true;
             } else {
-              state->begin(false, false, true);
+              state->begin(state->snapshot.status == DirectoryStatus::Ready, true, true);
             }
           }
           return G_SOURCE_REMOVE;
@@ -1468,7 +1469,6 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
         identities.set(name.get(), std::nullopt);
       }
     }
-    const bool wasDirty = dirty;
     dirty = true;
     if (updatesDeferred) {
       deferredRefresh = true;
@@ -1476,7 +1476,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     }
     if (!scan || !scan->enumerating) {
       schedule();
-      if (!wasDirty) {
+      if (!snapshot.metadataLoading && event == G_FILE_MONITOR_EVENT_ATTRIBUTE_CHANGED) {
         invalidateMetadata(true);
         notify();
       }
@@ -2682,7 +2682,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     }
     const bool churned = dirty;
     if (churned && now - lastPublished < kChurnPublishInterval) {
-      stopScan();
+      stopScan(scan->silent);
       schedule();
       return false;
     }

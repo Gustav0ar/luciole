@@ -629,7 +629,8 @@ namespace {
     block(true);
     session.refresh();
     ready(pump, session);
-    const auto notify = [&](std::string_view name, GFileMonitorEvent event, const char* other = nullptr) {
+    const auto notify = [&](std::string_view name, GFileMonitorEvent event, bool expectPublish,
+                            const char* other = nullptr) {
       const auto file = luciole::gioFile(Location::fromPath((fixture.path / name).native()));
       const auto target =
           other ? luciole::gioFile(Location::fromPath((fixture.path / other).native())) : luciole::GioPtr<GFile>{};
@@ -637,16 +638,22 @@ namespace {
       block(false);
       g_file_monitor_emit_event(capture.monitor.get(), file.get(), target.get(), event);
       block(true);
-      pump.until([&] {
-        return session.snapshot().generation > generation && session.snapshot().status == DirectoryStatus::Ready;
-      });
+      if (expectPublish) {
+        pump.until([&] {
+          return session.snapshot().generation > generation && session.snapshot().status == DirectoryStatus::Ready;
+        });
+      } else {
+        const auto settle = std::chrono::steady_clock::now() + 200ms;
+        pump.until([&settle] { return std::chrono::steady_clock::now() >= settle; });
+        TEST_CHECK(session.snapshot().generation == generation && session.snapshot().status == DirectoryStatus::Ready);
+      }
     };
 
     fs::create_directory(fixture.path / "created");
     session.refresh();
     ready(pump, session);
     const auto created = entry(session, "created").id;
-    notify("created", G_FILE_MONITOR_EVENT_CREATED);
+    notify("created", G_FILE_MONITOR_EVENT_CREATED, false);
     TEST_CHECK(entry(session, "created").id == created);
 
     fs::create_directory(incoming.path / "moved");
@@ -654,11 +661,11 @@ namespace {
     session.refresh();
     ready(pump, session);
     const auto moved = entry(session, "moved").id;
-    notify("moved", G_FILE_MONITOR_EVENT_MOVED_IN);
+    notify("moved", G_FILE_MONITOR_EVENT_MOVED_IN, false);
     TEST_CHECK(entry(session, "moved").id == moved);
     fs::create_directory(incoming.path / "replacement");
     fs::rename(incoming.path / "replacement", fixture.path / "moved");
-    notify("moved", G_FILE_MONITOR_EVENT_MOVED_IN);
+    notify("moved", G_FILE_MONITOR_EVENT_MOVED_IN, true);
     TEST_CHECK(entry(session, "moved").id != moved);
 
     fixture.write("unannounced");
@@ -667,7 +674,7 @@ namespace {
     const auto unannounced = entry(session, "unannounced").id;
     fixture.write("replacement", "new contents");
     fs::rename(fixture.path / "replacement", fixture.path / "unannounced");
-    notify("replacement", G_FILE_MONITOR_EVENT_RENAMED, "unannounced");
+    notify("replacement", G_FILE_MONITOR_EVENT_RENAMED, true, "unannounced");
     TEST_CHECK(entry(session, "unannounced").id != unannounced);
     TEST_CHECK(entry(session, "unannounced").size == 12);
   }
@@ -1934,6 +1941,75 @@ namespace {
     pump.until([&quietEnd] { return std::chrono::steady_clock::now() >= quietEnd; });
     TEST_CHECK(session.snapshot().generation == stableGen);
   }
+
+  void testSilentMonitorRescans(Pump& pump) {
+    Fixture fixture;
+    fixture.write("seed.txt", "one");
+
+    DirectorySession session;
+    session.open(fixture.location());
+    ready(pump, session);
+    pump.until([&session] { return !session.snapshot().metadataLoading; });
+    const auto initialGen = session.snapshot().generation;
+
+    bool sawLoading = false;
+    bool sawMetadataLoading = false;
+    int generationChanges = 0;
+    auto lastGen = initialGen;
+    session.setChangedCallback([&] {
+      const auto& snap = session.snapshot();
+      if (snap.status == DirectoryStatus::Loading) {
+        sawLoading = true;
+      }
+      if (snap.metadataLoading) {
+        sawMetadataLoading = true;
+      }
+      if (snap.generation != lastGen) {
+        lastGen = snap.generation;
+        ++generationChanges;
+      }
+    });
+
+    // Adding a file on a monitored folder must update silently without flashing Loading or clearing metadata.
+    fixture.write("added.txt", "hello");
+    pump.until([&] { return hasEntry(session, "added.txt"); });
+    TEST_CHECK(!sawLoading && !sawMetadataLoading);
+    TEST_CHECK(generationChanges == 1);
+    TEST_CHECK(session.snapshot().metadata.access.read == true);
+    session.setChangedCallback({});
+
+    // In-place edits on a monitored catalogue folder must still refresh cached facts without flashing Loading.
+    Fixture catalogueFixture;
+    catalogueFixture.write("seed.txt", "one");
+    for (int i = 0; i < 520; ++i) {
+      catalogueFixture.write(std::format("item-{:04}.txt", i), "x");
+    }
+    DirectorySession catalogue;
+    catalogue.setCatalogueEnabled(true);
+    catalogue.open(catalogueFixture.location());
+    ready(pump, catalogue);
+    pump.until([&catalogue] { return !catalogue.snapshot().metadataLoading; });
+    TEST_CHECK(catalogue.snapshot().entries.isCatalogue());
+    std::size_t seedIndex = 0;
+    for (std::size_t i = 0; i < catalogue.snapshot().entries.size(); ++i) {
+      if (catalogue.snapshot().entries.brief(i).name == "seed.txt") {
+        seedIndex = i;
+        break;
+      }
+    }
+    catalogue.requestMetadata(seedIndex, catalogue.snapshot().entries.brief(seedIndex).id);
+    pump.until([&] { return entry(catalogue, "seed.txt").size == 3; });
+
+    bool catalogueSawLoading = false;
+    catalogue.setChangedCallback([&] {
+      if (catalogue.snapshot().status == DirectoryStatus::Loading) {
+        catalogueSawLoading = true;
+      }
+    });
+    catalogueFixture.write("seed.txt", "updated-content");
+    pump.until([&] { return entry(catalogue, "seed.txt").size == 15; });
+    TEST_CHECK(!catalogueSawLoading);
+  }
 } // namespace
 
 int main() {
@@ -1982,6 +2058,7 @@ int main() {
     testGvfsProviderUnstampedFallback(pump);
     testUnstampedLargeDirectoryDeletion(pump);
     testProviderStaticStampReconciliation(pump);
+    testSilentMonitorRescans(pump);
     testSlowLinkTarget(pump);
     testDeferredSniffing(pump);
     testBrowseCatalogue(pump);
