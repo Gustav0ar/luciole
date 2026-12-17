@@ -1935,34 +1935,61 @@ namespace {
     TEST_CHECK(session.snapshot().generation == stableGen);
   }
 
+  void testMonitoredReadRecovery(Pump& pump) {
+    Fixture fixture;
+    fixture.write("item.txt");
+    int attempts = 0;
+    int failures = 1;
+    DirectorySession session;
+    DirectorySession::ProbePolicy policy;
+    policy.backgroundScanErrorOverride = [&] -> std::optional<luciole::FileError> {
+      ++attempts;
+      if (failures > 0) {
+        --failures;
+        return luciole::FileError{luciole::FileErrorKind::Unavailable, "temporary read failure"};
+      }
+      return std::nullopt;
+    };
+    session.setProbePolicy(std::move(policy));
+    session.open(fixture.location());
+    ready(pump, session);
+    TEST_CHECK(session.monitored());
+
+    // No polling or subsequent monitor event can rescue this read.
+    session.revalidate();
+    pump.until([&] { return attempts == 1; });
+    TEST_CHECK(session.snapshot().status == DirectoryStatus::Ready && hasEntry(session, "item.txt"));
+    pump.until([&] { return attempts == 2; });
+    TEST_CHECK(session.snapshot().status == DirectoryStatus::Ready && hasEntry(session, "item.txt"));
+
+    failures = 2;
+    session.revalidate();
+    pump.until([&] { return session.snapshot().status == DirectoryStatus::Error; });
+    TEST_CHECK(attempts == 4 && session.snapshot().error->kind == luciole::FileErrorKind::Unavailable);
+  }
+
   void testAutomountRecoveryAndVisibilityRemount(Pump& pump) {
     Fixture fixture;
     fixture.write("seed.txt", "abc");
 
     auto mounted = std::make_shared<std::atomic<bool>>(true);
     auto device = std::make_shared<std::atomic<std::uint64_t>>(100);
-    std::atomic<int> probes{0};
+    int probes = 0;
 
-    auto makePolicy = [&] {
-      return DirectorySession::ProbePolicy{
-          .networkCheck = [](const std::string&) { return true; },
-          .minInterval = 20ms,
-          .maxInterval = 40ms,
-          .fallbackMinInterval = 5000ms,
-          .fallbackMaxInterval = 5000ms,
-          .reconcileMinInterval = 5000ms,
-          .reconcileMaxInterval = 5000ms,
-          .skipLocalMonitor = true,
-          .forceStaticStamp = true,
-          .forceAutomount = true,
-          .automountMountedCheck = [mounted] { return mounted->load(); },
-          .probeDeviceOverride = [device] -> std::optional<std::uint64_t> { return device->load(); },
-          .onProbe = [&probes] { ++probes; },
-      };
+    const DirectorySession::ProbePolicy policy{
+        .networkCheck = [](const std::string&) { return true; },
+        .minInterval = 20ms,
+        .maxInterval = 40ms,
+        .skipLocalMonitor = true,
+        .forceStaticStamp = true,
+        .forceAutomount = true,
+        .automountMountedCheck = [mounted] { return mounted->load(); },
+        .probeDeviceOverride = [device] -> std::optional<std::uint64_t> { return device->load(); },
+        .onProbe = [&probes] { ++probes; },
     };
 
     DirectorySession first;
-    first.setProbePolicy(makePolicy());
+    first.setProbePolicy(policy);
     first.open(fixture.location());
     ready(pump, first);
     TEST_CHECK(first.automount() && !first.monitored());
@@ -1970,37 +1997,32 @@ namespace {
 
     // First mounted probe clears the visibility-return remount flag.
     first.setPollingActive(true);
-    pump.until([&] { return probes.load() >= 1; });
+    pump.until([&] { return probes >= 1; });
 
-    // Passive unmount while visible backs off without dropping polling, and forces reconciliation on remount even
-    // when st_dev and stamp are unchanged.
+    // Remounting with the same device and stamp must still refresh the listing.
     mounted->store(false);
-    const int beforeUnmounted = probes.load();
-    pump.until([&] { return probes.load() >= beforeUnmounted + 2; });
+    const int beforeUnmounted = probes;
+    pump.until([&] { return probes >= beforeUnmounted + 2; });
     fixture.write("remounted-same-dev.txt", "same");
     mounted->store(true);
     pump.until([&] { return hasEntry(first, "remounted-same-dev.txt"); });
 
-    // Returning to a hidden tab whose automount idled out triggers a single silent remount/rescan.
+    // Returning to a hidden tab attempts one silent remount.
     first.setPollingActive(false);
     mounted->store(false);
     fixture.write("arrived-while-hidden.txt", "hidden");
-    const auto cooldownEnd = std::chrono::steady_clock::now() + 25ms;
-    pump.until([&cooldownEnd] { return std::chrono::steady_clock::now() >= cooldownEnd; });
     first.setPollingActive(true);
     pump.until([&] { return hasEntry(first, "arrived-while-hidden.txt"); });
 
-    // Remaining unmounted after that single visibility remount must not keep re-triggering rescans.
     const auto stableGen = first.snapshot().generation;
-    const int afterRemountProbes = probes.load();
-    pump.until([&] { return probes.load() >= afterRemountProbes + 2; });
+    const int afterRemountProbes = probes;
+    pump.until([&] { return probes >= afterRemountProbes + 2; });
     TEST_CHECK(first.snapshot().generation == stableGen);
 
-    // Remounting with a new st_dev reconciles every active subscriber sharing the URI and updates folderIdentity.
+    // A changed device must refresh both panes sharing the same probe.
     mounted->store(true);
-    pump.until([&] { return first.snapshot().status == DirectoryStatus::Ready; });
     DirectorySession second;
-    second.setProbePolicy(makePolicy());
+    second.setProbePolicy(policy);
     second.open(fixture.location());
     ready(pump, second);
     second.setPollingActive(true);
@@ -2025,15 +2047,15 @@ namespace {
     TEST_CHECK(!hasEntry(first, "second-still-live.txt"));
   }
 
-  void testAutomountUnmountedPatchAndTransientRescanError(Pump& pump) {
+  void testAutomountPatchAndRetry(Pump& pump) {
     Fixture fixture;
     fixture.write("target.txt", "one");
 
     auto mounted = std::make_shared<std::atomic<bool>>(true);
-    auto transientFailuresLeft = std::make_shared<std::atomic<int>>(0);
-    auto transientTriggered = std::make_shared<std::atomic<int>>(0);
-    auto failUnsupported = std::make_shared<std::atomic<bool>>(false);
-    std::atomic<int> probes{0};
+    std::vector<std::chrono::steady_clock::time_point> attempts;
+    int failures = 0;
+    bool failUnsupported = false;
+    int probes = 0;
 
     DirectorySession session;
     session.setProbePolicy({
@@ -2043,13 +2065,13 @@ namespace {
         .skipLocalMonitor = true,
         .forceAutomount = true,
         .automountMountedCheck = [mounted] { return mounted->load(); },
-        .silentScanErrorOverride = [transientFailuresLeft, transientTriggered,
-                                    failUnsupported] -> std::optional<luciole::FileError> {
-          if (failUnsupported->load()) {
+        .backgroundScanErrorOverride = [&] -> std::optional<luciole::FileError> {
+          if (failUnsupported) {
             return luciole::FileError{luciole::FileErrorKind::Unsupported, "tree limit reached"};
           }
-          if (transientFailuresLeft->load() > 0 && transientFailuresLeft->fetch_sub(1) > 0) {
-            transientTriggered->fetch_add(1);
+          if (failures > 0) {
+            --failures;
+            attempts.push_back(std::chrono::steady_clock::now());
             return luciole::FileError{luciole::FileErrorKind::Unavailable, "transient network stall"};
           }
           return std::nullopt;
@@ -2059,28 +2081,30 @@ namespace {
     session.open(fixture.location());
     ready(pump, session);
     session.setPollingActive(true);
-    pump.until([&] { return probes.load() >= 1; });
+    pump.until([&] { return probes >= 1; });
 
-    // An incremental patch that observes an unmounted automount must re-subscribe polling instead of going silent.
+    // A child refresh that finds an unmounted folder must resume polling.
     mounted->store(false);
     session.revalidateChildren({"target.txt"}, true);
-    const int probesDuringUnmountedPatch = probes.load();
-    pump.until([&] { return probes.load() >= probesDuringUnmountedPatch + 2; });
+    const int probesDuringUnmountedPatch = probes;
+    pump.until([&] { return probes >= probesDuringUnmountedPatch + 2; });
     fixture.write("target.txt", "updated-content");
     fixture.write("after-patch.txt", "ok");
     mounted->store(true);
     pump.until([&] { return hasEntry(session, "after-patch.txt") && entry(session, "target.txt").size == 15; });
 
-    // A transient silent-rescan error must preserve the Ready listing and recover on a subsequent backed-off probe.
-    transientFailuresLeft->store(1);
+    // Successful stat probes between failed reads must not reset the retry delay.
+    failures = 3;
     fixture.write("after-transient.txt", "recovered");
-    pump.until([&] { return transientTriggered->load() >= 1; });
+    pump.until([&] { return !attempts.empty(); });
     TEST_CHECK(session.snapshot().status == DirectoryStatus::Ready && !session.snapshot().error);
     TEST_CHECK(hasEntry(session, "after-patch.txt"));
     pump.until([&] { return hasEntry(session, "after-transient.txt"); });
 
-    // Permanent silent-rescan errors such as Unsupported (e.g. tree entry limit) must still surface as Error.
-    failUnsupported->store(true);
+    TEST_CHECK(attempts.size() == 3);
+    TEST_CHECK(attempts[2] - attempts[1] >= 100ms); // Second retry waits three 40 ms intervals.
+
+    failUnsupported = true;
     fixture.write("triggers-unsupported.txt", "limit");
     pump.until([&] { return session.snapshot().status == DirectoryStatus::Error; });
     TEST_CHECK(session.snapshot().error && session.snapshot().error->kind == luciole::FileErrorKind::Unsupported);
@@ -2133,8 +2157,9 @@ int main() {
     testGvfsProviderUnstampedFallback(pump);
     testUnstampedLargeDirectoryDeletion(pump);
     testProviderStaticStampReconciliation(pump);
+    testMonitoredReadRecovery(pump);
     testAutomountRecoveryAndVisibilityRemount(pump);
-    testAutomountUnmountedPatchAndTransientRescanError(pump);
+    testAutomountPatchAndRetry(pump);
     testSlowLinkTarget(pump);
     testDeferredSniffing(pump);
     testBrowseCatalogue(pump);

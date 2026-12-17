@@ -63,10 +63,11 @@ namespace luciole {
       bool forceStaticStamp = false;
       bool forceProviderProbe = false;
       bool forceAutomount = false;
-      // Thread-safe overrides copied into worker jobs for automount mount-state, device-ID, and silent-rescan testing.
+      // Mount and device checks also run on worker threads.
       std::function<bool()> automountMountedCheck = nullptr;
       std::function<std::optional<std::uint64_t>()> probeDeviceOverride = nullptr;
-      std::function<std::optional<FileError>()> silentScanErrorOverride = nullptr;
+      // Scan results and probe notifications run on the main thread.
+      std::function<std::optional<FileError>()> backgroundScanErrorOverride = nullptr;
       std::function<void()> onProbe;
     };
 
