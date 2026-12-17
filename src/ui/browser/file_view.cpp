@@ -550,7 +550,7 @@ void luciole::FileViewAdapter::finishLayout() {
   });
   if (snapshot.status == DirectoryStatus::Ready) {
     m_presentedContext = m_browser.contextSerial();
-    m_presentedInsertions = m_browser.model().insertionRevision();
+    m_presentedGeneration = snapshot.generation;
   }
 }
 void luciole::FileViewAdapter::reveal(Node& tile, EntryId id) {
@@ -566,8 +566,7 @@ void luciole::FileViewAdapter::reveal(Node& tile, EntryId id) {
   }
   // During a live update the surrounding rows have already moved. Fading the new row from zero
   // would leave a hole. Remember it as shown so a later layout cannot start the fade either.
-  if (m_presentedContext == m_browser.contextSerial()
-      && m_presentedInsertions != m_browser.model().insertionRevision()) {
+  if (m_presentedContext == m_browser.contextSerial() && m_browser.model().insertedAfter(id, m_presentedGeneration)) {
     return;
   }
   auto apply = [&tile](float progress) {

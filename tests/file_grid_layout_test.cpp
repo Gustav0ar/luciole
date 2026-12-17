@@ -89,7 +89,7 @@ namespace {
           .generation = 1,
           .location = luciole::Location::fromPath("/fixture"),
           .status = luciole::DirectoryStatus::Ready,
-          .entries = {file(1, "b"), file(2, "c")},
+          .entries = {file(1, "b"), file(2, "c"), file(4, "d")},
           .error = {},
           .monitorError = {}
       };
@@ -102,22 +102,27 @@ namespace {
 
       // A new file sorts ahead of the visible entry, reusing its slot in the same viewport.
       ++listing.generation;
-      listing.entries = {file(3, "a"), file(1, "b"), file(2, "c")};
+      listing.entries = {file(3, "a"), file(1, "b"), file(2, "c"), file(4, "d")};
       browser.model().applySnapshot(listing);
-      bind(0);
-      adapter.finishLayout();
       bind(0);
       TEST_CHECK(tile->opacity() == 1.0F);
       TEST_CHECK(tile->translateY() == 0.0F);
+      TEST_CHECK(!animations.hasActive());
+
+      // Scrolling an older file into view in the same layout still starts its reveal.
+      bind(2);
+      TEST_CHECK(animations.hasActive());
+      adapter.finishLayout();
+      bind(0);
       TEST_CHECK(!animations.hasActive());
 
       // A metadata publication can share a frame with a scroll. Only arrivals skip the reveal.
       ++listing.generation;
       auto updated = file(1, "b");
       updated.size = 42;
-      listing.entries = {file(3, "a"), updated, file(2, "c")};
+      listing.entries = {file(3, "a"), updated, file(2, "c"), file(4, "d")};
       browser.model().applySnapshot(listing);
-      bind(2);
+      bind(3);
       TEST_CHECK(animations.hasActive());
     }
   }

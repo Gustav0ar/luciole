@@ -80,7 +80,6 @@ bool luciole::DirectoryModel::applySnapshot(
     return offset;
   };
   std::vector<std::uint32_t> slots(count == 0 ? 0 : std::bit_ceil(count * 2), kNoRow);
-  bool insertedEntries = false;
   const bool reuse = sameLocation && !m_sourceSlots.empty();
   struct TypeLabel {
     const std::string* label = nullptr;
@@ -96,7 +95,7 @@ bool luciole::DirectoryModel::applySnapshot(
     auto& presentation = presentations[i];
     // An ID keeps its keys while its display name is unchanged.
     const auto previous = reuse ? m_sourceSlots[sourceSlot(m_sourceSlots, m_snapshot.entries, brief.id)] : kNoRow;
-    insertedEntries = insertedEntries || previous == kNoRow;
+    presentation.firstSeen = previous == kNoRow ? snapshot.generation : m_presentations[previous].firstSeen;
     if (previous != kNoRow && m_snapshot.entries.brief(previous).displayName == brief.displayName) {
       const auto& kept = m_presentations[previous];
       presentation.sortKey = appendKey(this->keyText(kept.sortKey));
@@ -147,9 +146,6 @@ bool luciole::DirectoryModel::applySnapshot(
         removalOrder.push_back(m_rows[index - 1]);
       }
     }
-  }
-  if (insertedEntries) {
-    ++m_insertionRevision;
   }
   m_presentations = std::move(presentations);
   keyText.shrink_to_fit();
@@ -290,6 +286,10 @@ bool luciole::DirectoryModel::metadataPending(std::span<const EntryId> ids, std:
 void luciole::DirectoryModel::requestDetails(EntryId id, std::uint8_t details) const {
   const std::array ids{id};
   (void)metadataPending(ids, details);
+}
+bool luciole::DirectoryModel::insertedAfter(EntryId id, std::uint64_t generation) const {
+  const auto source = sourceOf(id);
+  return source && m_presentations[*source].firstSeen > generation;
 }
 std::string_view luciole::DirectoryModel::typeLabel(EntryId id) const {
   const auto source = sourceOf(id);

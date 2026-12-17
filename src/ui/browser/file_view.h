@@ -118,6 +118,6 @@ namespace luciole {
     std::unordered_set<EntryId> m_revealed; // Entries already shown during this visit.
     std::uint64_t m_revealVisit = 0;
     std::optional<std::uint64_t> m_presentedContext;
-    std::uint64_t m_presentedInsertions = 0;
+    std::uint64_t m_presentedGeneration = 0;
   };
 } // namespace luciole
