@@ -308,36 +308,22 @@ void luciole::FileIcon::doLayout(Renderer& renderer) {
     return;
   }
   const int pixels = static_cast<int>(std::ceil(m_size * renderer.renderScale()));
-  if (m_thumbnails && m_metadataPending) {
-    // Retain only an existing live cache lease. Policy changes, explicit eviction and confirmed source changes
-    // still retire it, and no new decode uses the previous facts while the listing is pending.
-    if (m_thumbnail && !m_thumbnails->touch(m_thumbnail, m_thumbnailVisible)) {
-      m_thumbnail.reset();
-      m_thumbnailPixels = 0;
-    }
-  } else if (
-      m_thumbnails
+  if (m_thumbnails
       && m_thumbnailSource
       && m_thumbnailSource->type == luciole::FileType::Regular
       && !m_thumbnailSource->symlink
       && m_thumbnailSource->modifiedSeconds
-  ) {
-    if (pixels != m_thumbnailPixels || !m_thumbnails->touch(m_thumbnail, m_thumbnailVisible)) {
-      m_thumbnail = m_thumbnails->request(*m_thumbnailSource, pixels, m_thumbnailVisible);
-      m_thumbnailPixels = pixels;
-    }
+      && (pixels != m_thumbnailPixels || !m_thumbnails->touch(m_thumbnail, true))) {
+    // Until fresh facts arrive, reuse the old row's exact texture without starting a decode.
+    m_thumbnail = m_metadataPending ? m_thumbnails->prepared(*m_thumbnailSource, pixels)
+                                    : m_thumbnails->request(*m_thumbnailSource, pixels);
+    m_thumbnailPixels = pixels;
   }
   const bool sameItem = !std::exchange(m_newItem, false);
-  const bool waitingForThumbnail = sameItem
-      && m_texture.texture().valid()
-      && m_thumbnailVisible
-      && m_thumbnail
-      && !m_thumbnail->ready
-      && !m_thumbnail->pixels;
-  const auto asset = m_prepared && m_prepared->pixels            ? m_prepared
-      : m_thumbnailVisible && m_thumbnail && m_thumbnail->pixels ? m_thumbnail
-      : waitingForThumbnail                                      ? m_thumbnail
-                                                                 : m_cache.request(m_source, pixels);
+  const bool waitingForThumbnail = sameItem && m_texture.texture().valid() && m_thumbnail && !m_thumbnail->ready;
+  const auto asset = m_prepared && m_prepared->pixels               ? m_prepared
+      : m_thumbnail && (m_thumbnail->pixels || waitingForThumbnail) ? m_thumbnail
+                                                                    : m_cache.request(m_source, pixels);
   m_asset = asset;
   // While the cell still shows the same item, its current artwork stays up until the replacement can be drawn.
   updateArtwork(asset, sameItem);
