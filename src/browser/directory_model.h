@@ -79,6 +79,8 @@ namespace luciole {
     bool singleSelection() const { return m_singleSelection; }
 
     const DirectorySnapshot& snapshot() const { return m_snapshot; }
+    // Advances only when a snapshot brings in new IDs. Metadata publications leave it alone.
+    std::uint64_t insertionRevision() const { return m_insertionRevision; }
     const std::vector<EntryId>& rows() const { return m_rows; }
     const DirectoryEntry* entry(EntryId id) const;
     // Returns the entry only if its facts are already loaded, without requesting metadata.
@@ -148,6 +150,7 @@ namespace luciole {
     bool less(const SortItem& left, const SortItem& right, std::vector<std::string>& tieUris) const;
 
     DirectorySnapshot m_snapshot;
+    std::uint64_t m_insertionRevision = 0;
     SortOptions m_sort;
     FilterOptions m_filter;
     std::string m_filterKey;

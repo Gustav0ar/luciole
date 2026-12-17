@@ -16,7 +16,7 @@ namespace luciole {
   class FileIcon final : public Node {
   public:
     FileIcon(FileIconCache& cache, float size, ThumbnailService* thumbnails = nullptr);
-    void bindFile(const DirectoryEntry& entry, ColorSpec foreground);
+    void bindFile(const DirectoryEntry& entry, ColorSpec foreground, bool refreshing);
     void setEmblems(bool link, bool readOnly);
     void setThumbnailVisible(bool visible);
     void releaseFile(Renderer& renderer);

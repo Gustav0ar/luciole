@@ -26,8 +26,10 @@ namespace luciole {
     void bindDecoration(Node& decoration, const VirtualGridDecorationLayout& layout) override;
     void setTileVisible(Node& tile, bool visible) override;
     void releaseTile(Node& tile, Renderer& renderer) override;
-    void destroyTile(Node& tile) override { m_tiles.erase(&tile); }
+    void destroyTile(Node& tile) override;
     void bindTile(Node& tile, std::size_t index, bool selected, bool hovered) override;
+    // Record the listing presented by this view after all visible tiles have been bound.
+    void finishLayout();
     bool onPointerPress(std::size_t index, float, float, float, float) override;
     bool onPointerDrag(std::optional<std::size_t>, float, float, float, float) override;
     PointerReleaseResult onPointerRelease(std::optional<std::size_t> index) override;
@@ -67,6 +69,12 @@ namespace luciole {
       std::optional<EntryId> entry;
       bool visible = false;
     };
+    struct CatalogueRow {
+      const Node* tile;
+      DirectoryEntry entry;
+      std::string typeLabel;
+    };
+    const CatalogueRow* rememberCatalogueRow(Node& tile, const DirectoryEntry& entry, std::string_view typeLabel);
     void reveal(Node& tile, EntryId id);
 
     BrowserController& m_browser;
@@ -106,7 +114,10 @@ namespace luciole {
     bool m_areaSelection = false;
     bool m_areaToggle = false;
     std::unordered_map<const Node*, TileState> m_tiles;
-    std::unordered_set<EntryId> m_revealed; // Entries that already faded in during this visit.
+    std::unordered_map<EntryId, CatalogueRow> m_catalogueRows;
+    std::unordered_set<EntryId> m_revealed; // Entries already shown during this visit.
     std::uint64_t m_revealVisit = 0;
+    std::optional<std::uint64_t> m_presentedContext;
+    std::uint64_t m_presentedInsertions = 0;
   };
 } // namespace luciole
