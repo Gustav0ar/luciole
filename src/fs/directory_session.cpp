@@ -967,7 +967,6 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     if (!scan || scan->enumerating || snapshot.status != DirectoryStatus::Ready || !snapshot.entries.isCatalogue()) {
       return;
     }
-    bool queued = false;
     for (const auto index : indices) {
       if (index >= snapshot.entries.size()) {
         continue;
@@ -978,23 +977,10 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
       }
       factsForced.insert(index);
       factsRequested[index] |= known->queriedDetails;
-      queued = true;
     }
-    if (!queued || updatesDeferred || factsIdle != 0 || scan->factsRunning) {
-      return;
+    if (!updatesDeferred) {
+      scheduleFacts();
     }
-    factsIdle = g_idle_add_full(
-        G_PRIORITY_DEFAULT_IDLE,
-        [](gpointer data) -> gboolean {
-          if (const auto state = static_cast<std::weak_ptr<State>*>(data)->lock()) {
-            state->factsIdle = 0;
-            state->prepareFacts();
-          }
-          return G_SOURCE_REMOVE;
-        },
-        new std::weak_ptr<State>(weak_from_this()),
-        [](gpointer data) { delete static_cast<std::weak_ptr<State>*>(data); }
-    );
   }
 
   void flushDeferredUpdates() {
@@ -1035,10 +1021,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
   }
 
   void requestFacts(std::size_t index, std::uint64_t id, std::uint8_t details) {
-    if (!scan
-        || scan->enumerating
-        || dirty
-        || snapshot.status != DirectoryStatus::Ready
+    if (snapshot.status != DirectoryStatus::Ready
         || !snapshot.entries.isCatalogue()
         || index >= snapshot.entries.size()
         || snapshot.entries.brief(index).id != id
@@ -1049,12 +1032,18 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     if (known && (known->metadataFailed || (known->queriedDetails & details) == details)) {
       return;
     }
-    const auto inFlight = scan->factsInFlight.find(index);
-    if (inFlight != scan->factsInFlight.end() && (inFlight->second & details) == details) {
-      return;
+    if (scan) {
+      const auto inFlight = scan->factsInFlight.find(index);
+      if (inFlight != scan->factsInFlight.end() && (inFlight->second & details) == details) {
+        return;
+      }
     }
     factsRequested[index] |= details;
-    if (factsIdle != 0 || scan->factsRunning) {
+    scheduleFacts();
+  }
+
+  void scheduleFacts() {
+    if (factsRequested.empty() || factsIdle != 0 || !scan || dirty || scan->enumerating || scan->factsRunning) {
       return;
     }
     factsIdle = g_idle_add_full(
@@ -1072,7 +1061,12 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
   }
 
   void prepareFacts() {
-    if (!scan || scan->enumerating || scan->factsRunning || factsRequested.empty() || !snapshot.entries.isCatalogue()) {
+    if (!scan
+        || dirty
+        || scan->enumerating
+        || scan->factsRunning
+        || factsRequested.empty()
+        || !snapshot.entries.isCatalogue()) {
       return;
     }
     struct Job {
@@ -1122,8 +1116,12 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
           auto& job = *static_cast<Job*>(g_task_get_task_data(G_TASK(result)));
           if (const auto state = request->state.lock(); state && state->scan == request->scan) {
             request->scan->factsRunning = false;
+            if (state->dirty) {
+              state->requeueFacts();
+              return;
+            }
             request->scan->factsInFlight.clear();
-            if (!state->dirty && state->snapshot.entries.sameCatalogue(job.entries)) {
+            if (state->snapshot.entries.sameCatalogue(job.entries)) {
               if (job.validation.parentChanged || !job.validation.changed.empty()) {
                 if (state->updatesDeferred) {
                   if (job.validation.parentChanged) {
@@ -1242,7 +1240,16 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     g_object_unref(task);
   }
 
-  void stopScan(bool preserveFactsOrder = false) {
+  // Row indices still refer to the published catalogue until a different listing replaces it.
+  void requeueFacts() {
+    for (const auto& [index, details] : scan->factsInFlight) {
+      factsRequested[index] |= details;
+      factsForced.insert(index);
+    }
+    scan->factsInFlight.clear();
+  }
+
+  void stopScan(bool preserveFacts = false) {
     if (scan) {
       scan->preparation.cancel();
     }
@@ -1255,10 +1262,12 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     if (factsIdle != 0) {
       g_source_remove(std::exchange(factsIdle, 0));
     }
-    factsRequested.clear();
-    factsForced.clear();
-    if (!preserveFactsOrder) {
+    if (!preserveFacts) {
+      factsRequested.clear();
+      factsForced.clear();
       factsOrder.clear();
+    } else if (scan) {
+      requeueFacts();
     }
     if (timer != 0) {
       g_source_remove(std::exchange(timer, 0));
@@ -1769,17 +1778,17 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     scan->entries = std::move(listing.entries);
     collectLinks();
     const auto listedScan = scan;
-    const bool published = listing.limited
+    const bool accepted = listing.limited
         ? complete(FileError{FileErrorKind::Unsupported, i18n::tr("location.listing.tree-limit")})
         : complete(std::nullopt);
-    if (!published) {
+    if (!accepted || scan != listedScan || snapshot.error) {
       return;
     }
-    if (scan && scan == listedScan && !snapshot.error && !scan->sniff->empty()) {
-      unsniffed = {scan->sniff->begin(), scan->sniff->end()};
+    // An unchanged listing may have interrupted an unfinished content or link pass.
+    if (!scan->sniff->empty()) {
       sniffContents();
     }
-    if (scan && scan == listedScan && !snapshot.error && !scan->links->empty()) {
+    if (!scan->links->empty()) {
       resolveLinks();
     }
   }
@@ -2705,6 +2714,8 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
         && !churned
         && snapshot.status == DirectoryStatus::Ready
         && sameListing(snapshot.entries, nextEntries)) {
+      entriesAccessInvalidated = false;
+      const auto currentScan = scan;
       lastPublished = now;
       scan->enumerating = false;
       closeEnumerator(scan->enumerator.get());
@@ -2713,6 +2724,8 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
       if (scan->invalidateCatalogueFacts && snapshot.entries.isCatalogue() && !factsOrder.empty()) {
         std::vector<std::size_t> cached(factsOrder.begin(), factsOrder.end());
         forceRefreshFacts(cached);
+      } else {
+        scheduleFacts();
       }
       if (scan->invalidateCatalogueFacts && scan->local && !scan->network) {
         if (scan->iconCandidates->empty()) {
@@ -2721,27 +2734,17 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
           resolveIcons();
         }
       }
-      const auto currentScan = scan;
-      if (!scan->accessPending
-          && !scan->filesystemPending
-          && (snapshot.metadata != scan->metadata
-              || snapshot.accessError != scan->accessError
-              || snapshot.filesystemError != scan->filesystemError
-              || snapshot.metadataLoading)) {
-        publishMetadata();
-        notify();
+      if (scan == currentScan) {
+        metadataCompleted();
       }
       if (scan == currentScan) {
-        if (!scan->links->empty()) {
-          resolveLinks();
-        }
         if (scan->stamp) {
           updateStamp(*scan->stamp);
         } else {
           syncProbe();
         }
       }
-      return false;
+      return true;
     }
     if (scan->silent) {
       ++snapshot.generation;
@@ -2763,8 +2766,10 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
       }
     }
     haveListing = !error;
+    factsRequested.clear();
+    factsForced.clear();
     factsOrder.clear();
-    unsniffed.clear();
+    unsniffed = {scan->sniff->begin(), scan->sniff->end()};
     snapshot.contentTypesPending = !error && !scan->sniff->empty();
     const bool trim = std::max(replaced, snapshot.entries.size()) >= kHeapTrimEntries;
     entriesAccessInvalidated = false;
