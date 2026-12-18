@@ -916,6 +916,7 @@ namespace {
           && !session.snapshot().metadata.filesystem.freeBytes.has_value()
           && unknown(session.snapshot().metadata.access)
           && unknown(entry(session, "plain").access)) {
+        TEST_CHECK(session.snapshot().metadata.filesystem.readOnly == false);
         invalidated = true;
       }
     });

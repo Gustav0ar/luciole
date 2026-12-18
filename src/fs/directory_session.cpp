@@ -1486,7 +1486,12 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     if (!scan || !scan->enumerating) {
       schedule();
       if (!snapshot.metadataLoading && event == G_FILE_MONITOR_EVENT_ATTRIBUTE_CHANGED) {
+        // A child's permissions can change without affecting the mount's lock badges.
+        const auto readOnly = snapshot.metadata.filesystem.readOnly;
         invalidateMetadata(true);
+        if (name) {
+          snapshot.metadata.filesystem.readOnly = readOnly;
+        }
         notify();
       }
     }
