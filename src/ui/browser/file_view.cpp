@@ -500,7 +500,8 @@ void luciole::FileViewAdapter::releaseTile(Node& tile, Renderer& renderer) {
 }
 void luciole::FileViewAdapter::destroyTile(Node& tile) {
   m_tiles.erase(&tile);
-  // A detached view no longer receives finishLayout() to retire its catalogue rows.
+  // A detached view no longer receives finishLayout() to retire its catalogue rows
+  // (testCatalogueRowMovesWhileRefreshing).
   if (m_tiles.empty()) {
     m_catalogueRows.clear();
   }
@@ -543,7 +544,8 @@ void luciole::FileViewAdapter::finishLayout() {
   if (!snapshot.entries.isCatalogue()) {
     m_catalogueRows.clear();
   }
-  // Wait until all slots have rebound before retiring a row. Its new slot can be later in the pool.
+  // Wait until all slots have rebound before retiring a row. Its new slot can be later in the pool
+  // (testCatalogueRowMovesWhileRefreshing).
   std::erase_if(m_catalogueRows, [this](const auto& row) {
     const auto slot = m_tiles.find(row.second.tile);
     return slot == m_tiles.end() || slot->second.entry != row.first;
@@ -565,7 +567,7 @@ void luciole::FileViewAdapter::reveal(Node& tile, EntryId id) {
     return;
   }
   // During a live update the surrounding rows have already moved. Fading the new row from zero
-  // would leave a hole. Remember it as shown so a later layout cannot start the fade either.
+  // would leave a hole. Remember it as shown so a later layout cannot start the fade either (testLiveInsertion).
   if (m_presentedContext == m_browser.contextSerial() && m_browser.model().insertedAfter(id, m_presentedGeneration)) {
     return;
   }
