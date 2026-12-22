@@ -1068,22 +1068,34 @@ namespace {
     TEST_CHECK(service.extract(location(truncated), location(dest)));
     wait(service, pump);
     TEST_CHECK(service.error() && !fs::exists(dest));
-    // libarchive reports some truncated ZIP headers without a message; those read as damaged, not a backend failure.
+    // A streaming reader may recover entries, but not before the first local ZIP header is complete.
     const auto zip = fixture.root / "truncated-source.zip";
     makeArchive(zip, {{"d/", {}, {}, AE_IFDIR}, {"d/file", std::string(512, 'x'), {}}}, ARCHIVE_FORMAT_ZIP);
     const auto bytes = read(zip);
     const auto cut = fixture.root / "truncated.zip";
-    bool damaged = false;
+    constexpr std::size_t kLocalHeaderSize = 30;
     for (std::size_t size = 1; size < bytes.size(); ++size) {
       write(cut, bytes.substr(0, size));
       TEST_CHECK(service.inspect(location(cut)));
       wait(service, pump);
-      if (service.error()) {
-        TEST_CHECK(service.error()->message != i18n::tr("archive.error.backend-failed"));
-        damaged = damaged || service.error()->message == i18n::tr("archive.error.damaged");
+      if (const auto& error = service.error()) {
+        TEST_CHECK(!error->message.empty() && error->message != i18n::tr("archive.error.backend-failed"));
+      } else {
+        TEST_CHECK(size >= kLocalHeaderSize);
       }
     }
-    TEST_CHECK(damaged);
+
+    // Since libarchive 3.8.12, truncated ZIP headers no longer exercise the missing-diagnostic fallback.
+    const std::unique_ptr<struct archive, decltype(&archive_read_free)> reader(archive_read_new(), &archive_read_free);
+    TEST_CHECK(reader);
+    luciole::archive_work::Progress progress;
+    auto work = luciole::archive_work::workFor({}, {}, progress);
+    try {
+      luciole::archive_work::archiveError(reader.get(), work, true);
+    } catch (const luciole::FileErrorException& error) {
+      TEST_CHECK(error.error().kind == luciole::FileErrorKind::InvalidArgument);
+      TEST_CHECK(error.error().message == i18n::tr("archive.error.damaged"));
+    }
   }
   void testLinksAndSelection(const Fixture& fixture, Pump& pump) {
     const auto source = fixture.root / "links.tar";
