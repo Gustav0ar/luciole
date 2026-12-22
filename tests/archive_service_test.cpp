@@ -496,6 +496,100 @@ namespace {
     pump.until([&] { return std::ranges::none_of(levels, [](const auto& level) { return level->busy(); }); });
     TEST_CHECK(fs::is_empty(fixture.root / "tmp"));
   }
+  std::shared_ptr<const luciole::ArchiveLinkRequest> linkRequest(luciole::ArchiveService& service, Pump& pump) {
+    pump.until([&] { return service.linkRequest() || !service.busy(); });
+    TEST_CHECK(service.busy() && service.phase() == luciole::ArchivePhase::WaitingLinks);
+    TEST_CHECK(service.linkRequest() && !service.error() && !service.conflict());
+    return service.linkRequest();
+  }
+  void cancelLinks(luciole::ArchiveService& service, Pump& pump, const fs::path& output) {
+    const auto request = linkRequest(service, pump);
+    TEST_CHECK(!fs::exists(output) && !request->links.empty());
+    service.cancel();
+    wait(service, pump);
+    TEST_CHECK(!service.linkRequest() && !service.resolveLinks(request->id, luciole::ArchiveLinkChoice::Restore));
+    TEST_CHECK(service.error() && service.error()->kind == luciole::FileErrorKind::Cancelled && !fs::exists(output));
+  }
+  void testLinkReview(const Fixture& fixture, Pump& pump) {
+    using luciole::ArchiveLinkChoice;
+    const auto target = fixture.root / "playlist.txt";
+    write(target, "original playlist");
+    const auto src = fixture.root / "review.tar";
+    tar(src,
+        {{"notes.txt", "hello", {}},
+         {"local", {}, "notes.txt", AE_IFLNK},
+         {"playlist", {}, target.native(), AE_IFLNK},
+         {"alias", {}, "playlist", AE_IFLNK},
+         {"relative", {}, "../playlist.txt", AE_IFLNK}});
+    luciole::ArchiveService service;
+    TEST_CHECK(service.inspect(location(src)));
+    wait(service, pump);
+    const auto catalog = service.catalog();
+    TEST_CHECK(catalog && !service.error() && catalog->entries.size() == 5);
+    TEST_CHECK(std::ranges::count(catalog->entries, true, &luciole::ArchiveEntry::linkNeedsReview) == 3);
+    TEST_CHECK(service.openMember("notes.txt"));
+    wait(service, pump);
+    const auto member = service.takeOpenedMember();
+    TEST_CHECK(member && read(*member->location.nativePath()) == "hello");
+    TEST_CHECK(service.openMember("playlist"));
+    wait(service, pump);
+    TEST_CHECK(service.error() && !service.takeOpenedMember());
+    luciole::ArchiveService drag;
+    TEST_CHECK(drag.exportMembers(catalog, {"playlist"}));
+    wait(drag, pump);
+    TEST_CHECK(drag.error() && drag.exportedMembers().empty());
+    const auto plain = fixture.root / "review-plain";
+    TEST_CHECK(service.extract(location(src), location(plain), {"notes.txt", "local"}));
+    wait(service, pump);
+    TEST_CHECK(
+        !service.error() && read(plain / "notes.txt") == "hello" && fs::read_symlink(plain / "local") == "notes.txt"
+    );
+    for (auto choice : {ArchiveLinkChoice::Skip, ArchiveLinkChoice::Restore}) {
+      const auto out = fixture.root / (choice == ArchiveLinkChoice::Skip ? "review-skip" : "review-restore");
+      TEST_CHECK(service.extract(location(src), location(out)));
+      const auto request = linkRequest(service, pump);
+      TEST_CHECK(request->links.size() == 3 && !fs::exists(out));
+      TEST_CHECK(!service.resolveLinks(request->id + 1, choice));
+      TEST_CHECK(service.resolveLinks(request->id, choice));
+      TEST_CHECK(!service.linkRequest() && !service.resolveLinks(request->id, choice));
+      wait(service, pump);
+      TEST_CHECK(
+          !service.error() && read(out / "notes.txt") == "hello" && fs::read_symlink(out / "local") == "notes.txt"
+      );
+      if (choice == ArchiveLinkChoice::Skip) {
+        TEST_CHECK(
+            !fs::is_symlink(out / "alias") && !fs::is_symlink(out / "playlist") && !fs::is_symlink(out / "relative")
+        );
+      } else {
+        TEST_CHECK(fs::read_symlink(out / "playlist") == target && fs::read_symlink(out / "alias") == "playlist");
+        TEST_CHECK(fs::read_symlink(out / "relative") == "../playlist.txt");
+      }
+      TEST_CHECK(read(target) == "original playlist");
+    }
+    const auto only = fixture.root / "review-only.tar";
+    tar(only, {{"only-link", {}, target.native(), AE_IFLNK}});
+    const auto batch = fixture.root / "review-batch";
+    fs::create_directory(batch);
+    TEST_CHECK(service.extractMany({location(only), location(src)}, location(batch)));
+    const auto first = linkRequest(service, pump);
+    TEST_CHECK(service.resolveLinks(first->id, ArchiveLinkChoice::Skip));
+    const auto second = linkRequest(service, pump);
+    TEST_CHECK(second->id != first->id && !service.resolveLinks(first->id, ArchiveLinkChoice::Restore));
+    TEST_CHECK(service.resolveLinks(second->id, ArchiveLinkChoice::Restore));
+    wait(service, pump);
+    TEST_CHECK(!service.error() && service.results().size() == 2 && !fs::exists(batch / "review-only"));
+    TEST_CHECK(service.results()[0].outcome == luciole::TransferOutcome::Skipped);
+    TEST_CHECK(fs::read_symlink(batch / "review" / "playlist") == target);
+    const auto changed = fixture.root / "review-changed";
+    TEST_CHECK(service.extract(location(src), location(changed)));
+    const auto pending = linkRequest(service, pump);
+    fs::rename(only, src);
+    TEST_CHECK(service.resolveLinks(pending->id, ArchiveLinkChoice::Restore));
+    wait(service, pump);
+    TEST_CHECK(service.error() && service.error()->kind == luciole::FileErrorKind::Changed && !fs::exists(changed));
+    service.shutdown();
+    wait(service, pump);
+  }
   void testLiteralSourceLinks(const Fixture& fixture, Pump& pump) {
     struct ReadLocale {
       locale_t value = ::newlocale(LC_CTYPE_MASK, "C.UTF-8", nullptr);
@@ -544,7 +638,7 @@ namespace {
         throw std::runtime_error(service.error()->message);
       }
 
-      // Read the actual archive independently of Luciole's restrictive browsing/extraction catalog.
+      // Read the actual archive independently of Luciole's catalog.
       const std::unique_ptr<struct archive, decltype(&archive_read_free)> reader(
           archive_read_new(), &archive_read_free
       );
@@ -588,17 +682,10 @@ namespace {
       luciole::ArchiveService guarded;
       TEST_CHECK(guarded.inspect(location(path)));
       wait(guarded, pump);
-      TEST_CHECK(
-          guarded.error() && guarded.error()->kind == luciole::FileErrorKind::InvalidArgument && !guarded.catalog()
-      );
-      const auto destination = fixture.root / ("literal-rejected" + std::to_string(static_cast<int>(format.format)));
+      TEST_CHECK(!guarded.error() && guarded.catalog());
+      const auto destination = fixture.root / ("literal-cancelled" + std::to_string(static_cast<int>(format.format)));
       TEST_CHECK(guarded.extract(location(path), location(destination)));
-      wait(guarded, pump);
-      TEST_CHECK(
-          guarded.error()
-          && guarded.error()->kind == luciole::FileErrorKind::InvalidArgument
-          && !fs::exists(destination)
-      );
+      cancelLinks(guarded, pump, destination);
       TEST_CHECK(read(path) == bytes && read(outside / "canary") == secret);
       for (const auto& [name, target] : targets) {
         TEST_CHECK(fs::is_symlink(source / name) && fs::read_symlink(source / name).native() == target);
@@ -855,8 +942,12 @@ namespace {
       tar(source, entries);
       luciole::ArchiveService service;
       TEST_CHECK(service.extract(location(source), location(dest)));
-      wait(service, pump);
-      TEST_CHECK(service.error() && !fs::exists(dest));
+      if (std::ranges::all_of(entries, [](const Entry& entry) { return entry.kind == AE_IFLNK; })) {
+        cancelLinks(service, pump, dest);
+      } else {
+        wait(service, pump);
+        TEST_CHECK(service.error() && !fs::exists(dest));
+      }
       TEST_CHECK(read(outside / "canary") == "unchanged outside bytes");
     }
     TEST_CHECK(!fs::exists(fixture.root / "escaped"));
@@ -1806,6 +1897,10 @@ namespace {
         }
         luciole::ArchiveService service(limits);
         TEST_CHECK(service.extract(location(source), location(destination)));
+        if (failure == 1) {
+          cancelLinks(service, pump, destination);
+          continue;
+        }
         wait(service, pump);
         if (!service.error()) {
           std::println(stderr, "Compressed TAR failure fixture accepted: filter={}, failure={}", item.filter, failure);
@@ -1973,6 +2068,11 @@ namespace {
       write(source, base64Bytes(encoded));
       luciole::ArchiveService service;
       TEST_CHECK(service.extract(location(source), location(output)));
+      // RAR4 and RAR5 store the outside target on a symlink, not a member path.
+      if (encoded == rar_fixtures::rejected[1] || encoded == rar_fixtures::rejected[4]) {
+        cancelLinks(service, pump, output);
+        continue;
+      }
       wait(service, pump);
       if (!service.error()) {
         std::println(stderr, "RAR rejected fixture accepted: {}", index - 1);
@@ -2931,6 +3031,10 @@ esac
       const auto output = fixture.root / ("hostile-sevenzip-output-" + std::to_string(i));
       luciole::ArchiveService service;
       TEST_CHECK(service.extract(location(source), location(output)));
+      if (std::ranges::all_of(rejected[i], [](const Entry& entry) { return entry.kind == AE_IFLNK; })) {
+        cancelLinks(service, pump, output);
+        continue;
+      }
       wait(service, pump);
       TEST_CHECK(service.error() && !fs::exists(output) && fs::is_empty(fixture.root / "tmp"));
     }
@@ -3047,6 +3151,7 @@ esac
     tar(hostile, {{"../escaped-xz", "bad", {}}});
     const auto link = fixture.root / "xz-hostile-link.tar";
     tar(link, {{"link", {}, "../escaped-xz", AE_IFLNK}});
+    const auto linkArchive = xz(read(link));
     auto corruptLargeDictionary = largeXzDictionary(valid);
     corruptLargeDictionary[corruptLargeDictionary.size() - 13] ^= 0x01;
     std::vector<std::string> rejected{
@@ -3057,7 +3162,7 @@ esac
         corruptLargeDictionary,
         xz(data + std::string(4U * 1024U * 1024U, '\0')),
         xz(read(hostile)),
-        xz(read(link)),
+        linkArchive,
         valid
     };
     auto badCheck = valid;
@@ -3088,6 +3193,13 @@ esac
       luciole::ArchiveService service(limits);
       TEST_CHECK(service.inspect(location(source)));
       wait(service, pump);
+      if (rejected[i] == linkArchive) {
+        TEST_CHECK(service.catalog() && !service.error());
+        const auto dest = fixture.root / "xz-review";
+        TEST_CHECK(service.extract(location(source), location(dest)));
+        cancelLinks(service, pump, dest);
+        continue;
+      }
       TEST_CHECK(service.error() && !service.catalog());
       if (i == 4) {
         TEST_CHECK(service.error()->kind == luciole::FileErrorKind::InvalidArgument);
@@ -3575,6 +3687,7 @@ int main(int argc, char** argv) {
     Pump pump;
     testExtractionStorage(fixture, pump);
     testLiteralSourceLinks(fixture, pump);
+    testLinkReview(fixture, pump);
     testRarProviders(fixture, pump);
     testRarStoredChunks(fixture, pump);
     testRarFailures(fixture, pump);

@@ -396,7 +396,8 @@
     },
     "icon": {
       "folder": "Folder",
-      "link": "Link"
+      "link": "Link",
+      "review-link": "Link (review)"
     },
     "input": {
       "folder-replaced": "The archive folder moved or was replaced.",
@@ -415,6 +416,12 @@
       "cyclic": "Archive has a cyclic link chain.",
       "escapes-folder": "Archive link escapes the extraction folder.",
       "escapes-via-link": "Archive link escapes through another link.",
+      "next": "Next Link",
+      "position": "Link {index} of {total}",
+      "restore": "Restore Links",
+      "review-hint": "These links may point outside the extracted folder or form a loop. Restore them only if you trust the archive. Skipping them still extracts the other files.",
+      "review-title": "Review Symbolic Links",
+      "skip": "Skip Links",
       "too-deep": "Archive link is too deep."
     },
     "password": {

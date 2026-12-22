@@ -77,10 +77,11 @@ private:
   void deferClose();
   void sync();
   void syncPassword();
-  struct PasswordDialog {
+  void syncLinks();
+  struct PendingDialog {
     std::uint64_t job, request;
   };
-  std::optional<PasswordDialog> m_passwordDialog;
+  std::optional<PendingDialog> m_passwordDialog, m_linkDialog;
   std::optional<luciole::JobId> m_dragJob;
   std::optional<luciole::FileError> m_dragError;
 

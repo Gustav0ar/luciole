@@ -34,9 +34,12 @@ struct luciole::ArchiveService::State : std::enable_shared_from_this<State> {
     std::vector<std::string> selected;
     std::shared_ptr<const ArchiveCatalog> expected;
     std::shared_ptr<archive_work::Passwords> passwords;
+    std::optional<ArchiveLinkChoice> linkChoice;
   };
   std::optional<Request> request;
   std::optional<ArchivePasswordRequest> password;
+  std::shared_ptr<const ArchiveLinkRequest> links;
+  std::uint64_t nextLinks = 0;
   std::uint64_t nextPassword = 0;
   ArchiveLimits limits;
   std::optional<transfer::WritebackOps> writeback;
@@ -164,12 +167,12 @@ struct luciole::ArchiveService::State : std::enable_shared_from_this<State> {
     ++memberUsers;
     return lease;
   }
-  // Returns whether a pending password prompt was cancelled and cleaned up.
-  bool cancelPassword() {
-    if (phase != ArchivePhase::WaitingPassword) {
+  bool cancelPrompt() {
+    if (phase != ArchivePhase::WaitingPassword && phase != ArchivePhase::WaitingLinks) {
       return false;
     }
     request.reset();
+    links.reset();
     password.reset();
     error = FileError{FileErrorKind::Cancelled, i18n::tr("archive.status.cancelled")};
     clean({});
@@ -220,6 +223,13 @@ struct luciole::ArchiveService::State : std::enable_shared_from_this<State> {
       opened = ArchiveMember{.location = *prepared.output, .archive = prepared.archive, .lease = {}};
       phase = ArchivePhase::Idle;
       notify();
+      return;
+    }
+    if (operation == Operation::Extract && !prepared.output) {
+      // The selection consisted solely of links the user skipped. A batch continues.
+      results.emplace_back(prepared.catalog->source, TransferOutcome::Skipped);
+      error = FileError{FileErrorKind::Exists, i18n::tr("archive.status.skipped")};
+      clean({});
       return;
     }
     stage = std::move(prepared.stage);
@@ -278,7 +288,8 @@ struct luciole::ArchiveService::State : std::enable_shared_from_this<State> {
         level,
         std::move(selected),
         std::move(expected),
-        passwords ? std::move(passwords) : std::make_shared<archive_work::Passwords>()
+        passwords ? std::move(passwords) : std::make_shared<archive_work::Passwords>(),
+        std::nullopt
     };
     launch();
     return true;
@@ -323,7 +334,7 @@ struct luciole::ArchiveService::State : std::enable_shared_from_this<State> {
                                                               : archive_work::ExtractMode::Publish;
           auto prepared = archive_work::extract(
               task.sources.front(), *task.destination, task.selected, task.expected, mode, limits, token, *progress,
-              *task.passwords
+              *task.passwords, task.linkChoice
           );
           if (task.operation == Operation::Open && prepared.output) {
             const auto type = sniffContentType(*prepared.output->nativePath());
@@ -342,6 +353,14 @@ struct luciole::ArchiveService::State : std::enable_shared_from_this<State> {
             };
             owner->error.reset();
             owner->phase = ArchivePhase::WaitingPassword;
+            owner->notify();
+            return;
+          }
+          if (!owner->closing && !token.cancelled() && outcome && !outcome->reviewLinks.empty()) {
+            owner->links = std::make_shared<ArchiveLinkRequest>(
+                ArchiveLinkRequest{++owner->nextLinks, std::move(outcome->catalog), std::move(outcome->reviewLinks)}
+            );
+            owner->phase = ArchivePhase::WaitingLinks;
             owner->notify();
             return;
           }
@@ -475,7 +494,7 @@ void luciole::ArchiveService::cancel() {
   }
   m_state->cancel.cancel();
   m_state->transfers.cancel();
-  m_state->cancelPassword();
+  m_state->cancelPrompt();
 }
 void luciole::ArchiveService::shutdown() {
   if (m_state->closing) {
@@ -487,7 +506,7 @@ void luciole::ArchiveService::shutdown() {
   }
   m_state->cancel.cancel();
   m_state->transfers.shutdown();
-  if (!m_state->cancelPassword() && m_state->phase == ArchivePhase::Idle) {
+  if (!m_state->cancelPrompt() && m_state->phase == ArchivePhase::Idle) {
     m_state->clean({});
   }
 }
@@ -555,6 +574,22 @@ void luciole::ArchiveService::setChangedCallback(std::function<void()> callback)
   m_state->changed = std::move(callback);
 }
 
+std::shared_ptr<const luciole::ArchiveLinkRequest> luciole::ArchiveService::linkRequest() const {
+  return m_batch ? m_batch->worker->linkRequest() : m_state->links;
+}
+bool luciole::ArchiveService::resolveLinks(std::uint64_t id, ArchiveLinkChoice choice) {
+  if (m_batch) {
+    return m_batch->worker->resolveLinks(id, choice);
+  }
+  if (m_state->phase != ArchivePhase::WaitingLinks || !m_state->links || m_state->links->id != id) {
+    return false;
+  }
+  m_state->request->expected = m_state->links->catalog;
+  m_state->request->linkChoice = choice;
+  m_state->links.reset();
+  m_state->launch();
+  return true;
+}
 std::optional<luciole::ArchivePasswordRequest> luciole::ArchiveService::passwordRequest() const {
   return m_batch ? m_batch->worker->passwordRequest() : m_state->password;
 }

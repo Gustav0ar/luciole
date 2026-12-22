@@ -20,7 +20,7 @@ void luciole::assignArchiveIcons(ArchiveCatalog& catalog) {
       entry.icon.names = {"text-x-generic"};
     }
     if (entry.kind != ArchiveEntryKind::File) {
-      entry.type = i18n::tr("archive.icon.link");
+      entry.type = entry.linkNeedsReview ? i18n::tr("archive.icon.review-link") : i18n::tr("archive.icon.link");
     } else if (const GString description(mime ? g_content_type_get_description(mime.get()) : nullptr); description) {
       entry.type = description.get();
     }

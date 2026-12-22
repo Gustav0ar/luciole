@@ -102,8 +102,10 @@ namespace luciole::archive_work {
   std::vector<std::string> parts(const std::string& name);
   std::string join(const std::vector<std::string>& components);
   std::string safePath(const std::string& name, const Work& work);
-  std::string linkTarget(const std::string& path, const std::string& target, const Work& work);
-  void validateLinks(const std::map<std::string, std::string>& links, Work& work);
+  // Check stored targets using archive names only. An empty result means the link stays inside.
+  std::string linkWarning(
+      const std::string& path, const std::string& target, const std::map<std::string, std::string>& links, Work& work
+  );
   std::string leaf(const std::string& path);
   std::string parentName(const std::string& path);
   std::string native(const Location& location);

@@ -436,6 +436,7 @@ luciole::archive_work::Prepared luciole::archive_work::compress(
       .catalog = {},
       .output = std::move(location),
       .expandedBytes = work.expanded,
-      .exported = {}
+      .exported = {},
+      .reviewLinks = {}
   };
 }
