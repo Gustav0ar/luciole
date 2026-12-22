@@ -397,9 +397,16 @@ namespace {
 
   void rootsAndUp() {
     Fixture fixture;
+    // Navigate up into a private folder large enough to defer metadata.
+    const auto place = fixture.path / "place";
+    const auto leaf = place / "child" / "leaf";
+    fs::create_directories(leaf);
+    for (int i = 0; i < 600; ++i) {
+      TEST_CHECK(std::ofstream(fixture.path / std::to_string(i)).is_open());
+    }
     Pump pump;
     BrowserController source({}, false);
-    source.open(Location::fromPath((fixture.path / "a" / "nested").native()));
+    source.open(Location::fromPath(leaf.native()));
     pump.ready(source);
     MillerColumns columns;
     std::optional<Location> root;
@@ -408,20 +415,26 @@ namespace {
     pump.loaded(columns);
     TEST_CHECK(columns.columns().front()->location == Location::fromPath("/"));
     // Places that load after the chain was built still become its root.
-    root = Location::fromPath(fixture.path.native());
+    root = Location::fromPath(place.native());
     columns.reroot();
     TEST_CHECK(columns.columns().size() == 3 && columns.columns().front()->location == root);
     columns.focus(0);
     TEST_CHECK(columns.up());
     columns.load(0);
     pump.loaded(columns);
+    // The parent listing can be ready before the child's metadata arrives.
+    pump.until([&] {
+      columns.synchronize();
+      return !columns.active().model().selection().selected.empty();
+    });
     TEST_CHECK(
         columns.columns().size() == 4
         && columns.focused() == 0
         && columns.columns().back()->location == source.model().snapshot().location
     );
     const auto& parent = columns.active();
-    TEST_CHECK(parent.model().selection().selected.contains(entry(parent, fixture.path.filename().string())));
+    TEST_CHECK(parent.model().snapshot().location == Location::fromPath(fixture.path.native()));
+    TEST_CHECK(parent.model().selection().selected.contains(entry(parent, place.filename().string())));
   }
   // Columns count folders for a Size or Items sort like the other views, so the order holds when switching views.
   void columnsSortByFolderTotals() {

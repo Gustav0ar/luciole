@@ -747,7 +747,7 @@ namespace {
         && read(root / "deep (1)/a.txt") == "batch image bytes"
         && read(root / "deep (2)/b.txt") == "batch plain bytes"
     );
-    // An existing folder stays a merge decision for the user rather than a silent rename.
+    // An existing folder still gives the user a chance to cancel.
     const auto merge = root / "merge.tar";
     tar(merge, {{"deep.txt", "merge candidate", ""}});
     fs::create_directory(root / "merge");
@@ -756,6 +756,52 @@ namespace {
     TEST_CHECK(service.conflict() && service.resolve(service.conflict()->id, luciole::TransferConflictChoice::Cancel));
     wait(service, pump);
     TEST_CHECK(fs::is_empty(root / "merge") && !fs::exists(root / "merge (1)"));
+  }
+  void testArchiveFolderConflicts(const Fixture& fixture, Pump& pump) {
+    using enum luciole::TransferConflictChoice;
+    const auto home = fixture.root / "home";
+    fs::create_directories(home / "Downloads");
+    const auto archive = home / "Downloads/sample.zip";
+    makeArchive(archive, {{"project/new.txt", "incoming", ""}}, ARCHIVE_FORMAT_ZIP);
+    const auto original = read(archive);
+    write(home / ".keep", "unrelated");
+
+    luciole::ArchiveService service;
+    TEST_CHECK(service.extract(location(archive), location(home)));
+    pump.until([&] { return service.conflict() || !service.busy(); });
+    const auto conflict = service.conflict();
+    TEST_CHECK(conflict && conflict->destination == location(home));
+    TEST_CHECK(!service.resolve(conflict->id, Replace));
+    TEST_CHECK(!service.resolve(conflict->id, Merge));
+    TEST_CHECK(service.resolve(conflict->id, KeepBoth));
+    wait(service, pump);
+    TEST_CHECK(!service.error() && read(fixture.root / "home (1)/project/new.txt") == "incoming");
+    TEST_CHECK(read(archive) == original && read(home / ".keep") == "unrelated" && !fs::exists(home / "project"));
+
+    // A file can claim the planned name while the archive is being read.
+    const auto held = home / "held";
+    write(held, "keep file");
+    TEST_CHECK(service.extract(
+        location(archive), location(held), {"project/new.txt"}, nullptr, {}, luciole::DestinationNaming::AsPlanned
+    ));
+    pump.until([&] { return service.conflict() || !service.busy(); });
+    const auto late = service.conflict();
+    TEST_CHECK(late && !service.resolve(late->id, Replace));
+    TEST_CHECK(service.resolve(late->id, KeepBoth));
+    wait(service, pump);
+    TEST_CHECK(!service.error() && read(held) == "keep file" && read(home / "held (1)/project/new.txt") == "incoming");
+
+    // Compression can replace another archive file, but never a directory with the same name.
+    const auto folder = home / "backup.zip";
+    fs::create_directory(folder);
+    write(folder / "keep", "original");
+    TEST_CHECK(service.compress({location(archive)}, location(folder), luciole::ArchiveFormat::Zip));
+    pump.until([&] { return service.conflict() || !service.busy(); });
+    const auto compression = service.conflict();
+    TEST_CHECK(compression && !service.resolve(compression->id, Replace));
+    TEST_CHECK(service.resolve(compression->id, Skip));
+    wait(service, pump);
+    TEST_CHECK(read(folder / "keep") == "original");
   }
   void testConflicts(const Fixture& fixture, Pump& pump) {
     const auto source = fixture.root / "conflict.txt", archive = fixture.root / "conflict.zip";
@@ -3236,19 +3282,21 @@ esac
     fs::create_directories(decisions / "same");
     fs::create_directories(decisions / "same (1)");
     write(decisions / "same/canary", "skip preserves existing");
-    write(decisions / "same (1)/canary", "replace discards existing");
+    write(decisions / "same (1)/canary", "keep both preserves existing");
     TEST_CHECK(service.extractMany({location(first), location(second)}, location(decisions)));
     pump.until([&] { return service.conflict().has_value() || !service.busy(); });
     TEST_CHECK(service.conflict());
     const auto oldConflict = service.conflict()->id;
     TEST_CHECK(service.resolve(oldConflict, luciole::TransferConflictChoice::Skip));
     pump.until([&] { return service.conflict() && service.conflict()->id != oldConflict; });
-    TEST_CHECK(!service.resolve(oldConflict, luciole::TransferConflictChoice::Replace));
-    TEST_CHECK(service.resolve(service.conflict()->id, luciole::TransferConflictChoice::Replace));
+    TEST_CHECK(!service.resolve(oldConflict, luciole::TransferConflictChoice::KeepBoth));
+    TEST_CHECK(!service.resolve(service.conflict()->id, luciole::TransferConflictChoice::Replace));
+    TEST_CHECK(service.resolve(service.conflict()->id, luciole::TransferConflictChoice::KeepBoth));
     wait(service, pump);
     TEST_CHECK(!service.error() && service.results()[0].outcome == luciole::TransferOutcome::Skipped);
     TEST_CHECK(read(decisions / "same/canary") == "skip preserves existing");
-    TEST_CHECK(!fs::exists(decisions / "same (1)/canary") && read(decisions / "same (1)/b.txt") == "incoming second");
+    TEST_CHECK(read(decisions / "same (1)/canary") == "keep both preserves existing");
+    TEST_CHECK(read(decisions / "same (1) (1)/b.txt") == "incoming second");
     TEST_CHECK(service.extractMany({location(first), location(second)}, location(decisions)));
     pump.until([&] { return service.conflict().has_value() || !service.busy(); });
     TEST_CHECK(service.conflict() && service.resolve(service.conflict()->id, luciole::TransferConflictChoice::Cancel));
@@ -3542,6 +3590,7 @@ int main(int argc, char** argv) {
     testCompressedTarFailures(fixture, pump);
     testCompressedPaddingLimit(fixture, pump);
     testRoundTrips(fixture, pump);
+    testArchiveFolderConflicts(fixture, pump);
     testBatchExtraction(fixture, pump);
     testBatchConflictAndChanges(fixture, pump);
     testBatchPasswords(fixture, pump);

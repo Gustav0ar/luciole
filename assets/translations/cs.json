@@ -351,6 +351,7 @@
     "error": {
       "backend-failed": "Backend archivu selhal.",
       "cancelled": "Operace s archivem byla zrušena.",
+      "damaged": "Archiv je poškozený nebo neúplný.",
       "expanded-size-limit": "Archiv překračuje limit rozbalené velikosti.",
       "extract-start-failed": "Nepodařilo se spustit rozbalování.",
       "item-open-failed": "Nepodařilo se otevřít položku archivu",
@@ -2258,6 +2259,10 @@
       "hint": "Například: foot nebo kitty. Ponechte prázdné pro použití $TERMINAL, poté proběhne automatické zjištění.",
       "label": "Příkaz terminálu"
     },
+    "thumbnail-checkerboard": {
+      "hint": "Zobrazit šachovnici za průhlednými oblastmi miniatur",
+      "label": "Šachovnice průhlednosti"
+    },
     "thumbnail-size-limit": {
       "hint": "Větší soubory nemají náhled; u videa a audia se limit neuplatňuje",
       "label": "Limit velikosti pro zdroj náhledu"
@@ -3006,6 +3011,7 @@
       "remove-merged-failed": "Prázdnou sloučenou zdrojovou složku se nepodařilo odstranit",
       "remove-staging-failed": "Před sloučením se nepodařilo odstranit přípravnou oblast: {name}",
       "replace-removes-source": "Nahrazení by odstranilo zdroj přenosu.",
+      "replace-unsupported": "Tento souborový systém nemůže bezpečně nahradit existující položky. Zvolte Ponechat obojí nebo Přeskočit.",
       "source-changed": "Zdrojová složka se změnila.",
       "source-replaced": "Zdrojová složka se přesunula nebo byla nahrazena.",
       "special-file": "Speciální soubory nelze přenést.",

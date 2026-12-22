@@ -268,8 +268,7 @@
     "limit": {
       "pages": "Browser page limit reached.",
       "tabs": "Close a tab before opening another.",
-      "tabs-window": "Close a tab before opening another window.",
-      "windows": "The eight-window limit has been reached."
+      "tabs-window": "Close a tab before opening another window."
     },
     "setup": {
       "select-placeholder": "Select…"
@@ -312,6 +311,10 @@
       "fast": "Fast",
       "label": "Compression",
       "maximum": "Maximum"
+    },
+    "conflict": {
+      "extract-hint": "Keep Both extracts to a separate, numbered folder. Existing files stay where they are.",
+      "extract-title": "Extraction Path Already Exists"
     },
     "count": {
       "files": "{count} file",
@@ -1502,8 +1505,6 @@
       "truncated": "Truncated"
     },
     "tooltip": {
-      "bytes": "{count} byte",
-      "bytes-plural": "{count} bytes",
       "metadata-unavailable": "Metadata unavailable",
       "source-changed": "This item changed",
       "status": "Status",

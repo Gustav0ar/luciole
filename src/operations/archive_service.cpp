@@ -538,7 +538,18 @@ std::optional<luciole::TransferConflict> luciole::ArchiveService::conflict() con
   return m_batch ? m_batch->worker->conflict() : m_state->transfers.conflict();
 }
 bool luciole::ArchiveService::resolve(std::uint64_t id, TransferConflictChoice choice) {
-  return m_batch ? m_batch->worker->resolve(id, choice) : m_state->transfers.resolve(id, choice);
+  if (m_batch) {
+    return m_batch->worker->resolve(id, choice);
+  }
+  if (choice == TransferConflictChoice::Replace) {
+    // Extraction publishes a whole folder, which could displace even the directory containing the ZIP.
+    // Only file-to-file compression conflicts allow replacement (testArchiveFolderConflicts).
+    const auto pending = m_state->transfers.conflict();
+    if (!pending || pending->involvesFolder()) {
+      return false;
+    }
+  }
+  return m_state->transfers.resolve(id, choice);
 }
 void luciole::ArchiveService::setChangedCallback(std::function<void()> callback) {
   m_state->changed = std::move(callback);

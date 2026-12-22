@@ -351,6 +351,7 @@
     "error": {
       "backend-failed": "Arkivets bakomliggande funktion misslyckades.",
       "cancelled": "Arkivåtgärden avbröts.",
+      "damaged": "Arkivet är skadat eller ofullständigt.",
       "expanded-size-limit": "Arkivet överskrider gränsen för uppackad storlek.",
       "extract-start-failed": "Kunde inte starta uppackningen.",
       "item-open-failed": "Kunde inte öppna arkivobjekt",
@@ -2258,6 +2259,10 @@
       "hint": "Till exempel foot eller kitty. Lämna tomt för att använda $TERMINAL, därefter automatisk identifiering.",
       "label": "Terminalkommando"
     },
+    "thumbnail-checkerboard": {
+      "hint": "Visa ett rutmönster bakom genomskinliga områden i miniatyrbilder",
+      "label": "Rutmönster för transparens"
+    },
     "thumbnail-size-limit": {
       "hint": "Större filer får inga miniatyrbilder; video och ljud omfattas inte av gränsen",
       "label": "Storleksgräns för filer som får miniatyrbilder"
@@ -3006,6 +3011,7 @@
       "remove-merged-failed": "Kunde inte ta bort den tomma sammanslagna källmappen",
       "remove-staging-failed": "Kunde inte ta bort mellanlagringen före sammanslagning: {name}",
       "replace-removes-source": "Ersättningen skulle ta bort överföringskällan.",
+      "replace-unsupported": "Det här filsystemet kan inte ersätta befintliga objekt på ett säkert sätt. Välj Behåll båda eller Hoppa över.",
       "source-changed": "Källmappen ändrades.",
       "source-replaced": "Källmappen flyttades eller ersattes.",
       "special-file": "Specialfiler kan inte överföras.",

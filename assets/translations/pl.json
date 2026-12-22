@@ -1146,7 +1146,135 @@
     "search": {
       "filter-hint": "Filtrowanie nazw tylko w bieżącym folderze",
       "filter-placeholder": "Filtruj pliki...",
-      "filter-tooltip": "Filtrowanie bieżącego folderu: kliknij, aby szukać w podfolderach"
+      "filter-tooltip": "Filtrowanie bieżącego folderu: kliknij, aby szukać w podfolderach",
+      "recursive-hint": "Wyszukaj po nazwie w tym folderze i folderach podżędnych",
+      "recursive-placeholder": "Wyszukiwanie plików....",
+      "recursive-tooltip": "Przeszukiwanie podfolderów: kliknij, aby filtrować wyniki wyłącznie w bieżącym folderze"
+    },
+    "selection": {
+      "listing-unavailable": "en element nie jest dostępny do zaznaczenia.",
+      "single-only": "Tylko jeden element może być wybrany."
+    },
+    "suggestions": {
+      "more-hint": "Użyj strzałek, aby zobaczyć więcej wyników.",
+      "more-matches": "Więcej wyników; pisz, aby zawęzić.",
+      "unavailable": "Sugestie folderów niedostępne."
+    },
+    "title": {
+      "home": "Folder domowy",
+      "location": "Lokalizacja",
+      "network": "Sieć",
+      "trash": "Kosz"
+    }
+  },
+  "mounts": {
+    "auth": {
+      "failed": "Uwierzytelnianie nie powiodło się.",
+      "request-failed": "Nie udało się uzyskać uwierzytelnienia administratora.",
+      "unsupported-method": "Dostawca zażądał nieobsługiwanej metody uwierzytelniania."
+    },
+    "dialog": {
+      "connect": "Połącz",
+      "drive-confirm-title": "Potwierdzenie wyboru dysku",
+      "request-expired": "To żądanie nie jest już aktywne.",
+      "server-confirm-title": "Potwierdzeni wybory serwera",
+      "server-title": "Połącz z serwerem",
+      "unlock": "Odblokuj",
+      "unlock-title": "Odblokuj dysk"
+    },
+    "drive": {
+      "in-use": "Dysk jest w użyciu.",
+      "mount": "Montuj",
+      "not-removable": "Tego dysku nie można już odłączyć.",
+      "process": "proces {pid}",
+      "unavailable": "Ten dysk jest już niedostępny",
+      "volume-fallback": "Wolumin"
+    },
+    "field": {
+      "domain": "Domena",
+      "guest": "Gość",
+      "password": "Hasło",
+      "username": "Nazwa użytkownika",
+      "username-required": "Podaj nazwę użytkownika albo połącz jako gość."
+    },
+    "removal": {
+      "releasing": "Luciole wciąż zapisuje pliki na tym dysku. Spróbuj ponownie."
+    },
+    "system": {
+      "automount-unavailable": "Funkcja automatycznego montowania systemu w lokalizacji {path} jest niedostępna.",
+      "share-not-mounted": "Oczekiwany udział nie jest zamontowany w {path}."
+    }
+  },
+  "permissions": {
+    "account": {
+      "group-not-found": "Grupa nie została znaleziona.",
+      "id-invalid": "Identyfikator konta wykracza poza dopuszczalny zakres.",
+      "lookup-failed": "Wyszukiwanie konta nie powiodło się: {error}",
+      "lookup-size-limit": "Wyszukiwanie konta przekroczyło limit rozmiaru.",
+      "missing": "Podaj nazwę konta albo numer ID.",
+      "not-found": "Nie znaleziono konta {role}.",
+      "user-role": "Użytkownik"
+    },
+    "acl": {
+      "access-empty": "Lista kontroli dostępu (ACL) nie może być pusta.",
+      "access-list": "Lista kontroli dostępu (ACL)",
+      "account-id-invalid": "Nieprawidłowy identyfikator konta ACL.",
+      "account-not-allowed": "Tylko wpisy dotyczące konkretnych użytkowników lub grup mogą być powiązane z kontem.",
+      "default-list": "Domyślna lista kontroli dostępu (ACL)",
+      "default-policy-invalid": "Nieprawidłowa domyślna polityka ACL.",
+      "default-policy-required": "Przed zmianą reguł domyślnych wybierz opcję „Edytuj istniejące” lub „Utwórz”.",
+      "duplicate-change": "Każde konto lub rolę ACL można zmienić tylko raz na listę.",
+      "editor-entry-limit": "Edytor ACL obsługuje maksymalnie 128 wpisów na listę.",
+      "entry-limit": "ACL przekracza limit 128 wpisów ustalony przez edytora.",
+      "entry-type-unsupported": "Nieobsługiwany typ wpisu ACL.",
+      "inspect-unavailable": "Kontrola ACL jest niedostępna.",
+      "mask-conflict": "Wybierz opcję ręcznej zmiany bitów maski lub automatyczną politykę stosowania maski.",
+      "mask-required": "Nie można zdjąć maski, dopóki obowiązują określone reguły.",
+      "owning-group-missing": "Brak reguły grupy",
+      "patch-invalid": "Nieprawidłowa poprawka ACL lub zbyt duża liczba reguł (maksymalnie 128 na listę).",
+      "rule-change-invalid": "Nieprawidłowa zmiana reguły ACL.",
+      "structure-invalid": "Nieprawidłowa lista ACL: wymagane są uprawnienia dla właściciela, grupy właścicielskiej i pozostałych użytkowników; konta o określonych nazwach muszą posiadać maskę i unikalne identyfikatory.",
+      "tag-invalid": "Nieprawidłowy tag ACL lub uprawnienia.",
+      "unavailable": "ACL niedostępny: {error}"
+    },
+    "acl-editor": {
+      "add-defaults": "Dodaj ustawienia domyślne",
+      "add-defaults-tooltip": "Zacznij od reguł tego folderu",
+      "add-group": "Dodaj grupę",
+      "add-user": "Dodaj użytkownika",
+      "defaults-hint": "Nowe pliki i foldery dziedziczą te reguły; istniejące zachowują swoje.",
+      "defaults-title": "Domyślne dla nowych elementów",
+      "effective": "Efektywne {rights}",
+      "execute": "Uruchomienie",
+      "group": "Grupa",
+      "group-placeholder": "Grupa albo numer ID",
+      "mask": "Maska",
+      "others": "Inni",
+      "owner": "Właściciel",
+      "owning-group": "Grupa właściciela",
+      "read": "Odczyt",
+      "recalculate-mask": "Przelicz maskę",
+      "recalculate-tooltip": "Ustaw maskę jako sumę uprawnień grupy będącej właścicielem i nazwanych reguł.",
+      "remove-defaults": "Usuń domyślne",
+      "remove-rule": "Usuń regułę",
+      "rules-hint": "Reguły nadają uprawnienia kolejnym użytkownikom i grupom. Maska ogranicza grupę właściciela i nazwane reguły — wyższe uprawnienia wyświetlają wartość efektywną.",
+      "rules-title": "Reguły",
+      "saving": "Zapisywanie uprawnień…",
+      "unsaved": "Niezapisane zmiany uprawnień.",
+      "unsupported-target": "Podgląd ACL jest dostępny tylko dla pojedynczego pliku systemowego lub folderu.",
+      "user": "Użytkownik",
+      "user-placeholder": "Nazwa użytkownika albo ID",
+      "write": "Zapis"
+    },
+    "acl-tag": {
+      "effective": "efektywne",
+      "group": "grupa",
+      "mask": "maska",
+      "none": "brak",
+      "other": "inni",
+      "owner": "właściciel",
+      "owning-group": "grupa właściciela",
+      "user": "użytkownik"
     }
   }
 }

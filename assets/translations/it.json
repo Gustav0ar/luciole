@@ -20,8 +20,8 @@
     "app": {
       "about": "Informazioni su Luciole",
       "chooser-mode": "Non disponibile durante la selezione dei file.",
-      "disk-usage": "Spazio su disco",
-      "disk-usage-remote": "Spazio su disco richiede una cartella locale.",
+      "disk-usage": "Spazio utilizzato",
+      "disk-usage-remote": "Spazio utilizzato richiede una cartella locale.",
       "file-operations": "Operazioni sui file",
       "keyboard-shortcuts": "Scorciatoie da tastiera",
       "settings": "Impostazioni…"
@@ -79,6 +79,7 @@
       "add-separator": "Aggiungi separatore sotto",
       "change-icon": "Cambia icona…",
       "close-pane": "Chiudi riquadro",
+      "close-window": "Chiudi finestra",
       "copy-location": "Copia percorso",
       "copy-other-pane": "Copia nell'altro riquadro",
       "empty-trash": "Svuota cestino…",
@@ -109,6 +110,7 @@
       "reset-column-visibility": "Ripristina visibilità colonne",
       "reset-column-width": "Ripristina larghezza colonna",
       "reset-column-widths": "Ripristina larghezza di tutte le colonne",
+      "search-field": "Campo di ricerca",
       "separator-missing": "Questo separatore non è più disponibile.",
       "show-all-columns": "Mostra tutte le colonne",
       "sibling-folders": "Cartelle sorelle",
@@ -240,7 +242,7 @@
       "empty": "Svuota cestino…",
       "loading": "Attendi il caricamento completo del cestino.",
       "move": "Sposta nel cestino",
-      "needs-deletable": "Seleziona elementi nativi eliminabili fuori dal cestino.",
+      "needs-deletable": "Seleziona gli elementi eliminabili in una posizione supportata.",
       "needs-trashed": "Seleziona prima gli elementi direttamente nel cestino.",
       "origin-unavailable": "La posizione originale non è disponibile.",
       "origin-unavailable-some": "La posizione originale non è disponibile per uno o più elementi selezionati.",
@@ -264,7 +266,7 @@
   },
   "app": {
     "limit": {
-      "pages": "È stato raggiunto il limite di pagine del browser.",
+      "pages": "Limite di pagine del browser raggiunto.",
       "tabs": "Chiudi una scheda prima di aprirne un'altra.",
       "tabs-window": "Chiudi una scheda prima di aprire un'altra finestra.",
       "windows": "È stato raggiunto il limite di otto finestre."
@@ -349,6 +351,7 @@
     "error": {
       "backend-failed": "Il backend dell'archivio non è riuscito.",
       "cancelled": "Operazione di archiviazione annullata.",
+      "damaged": "L'archivio è danneggiato o incompleto.",
       "expanded-size-limit": "L'archivio supera il limite di dimensione espansa.",
       "extract-start-failed": "Impossibile avviare l'estrazione.",
       "item-open-failed": "Impossibile aprire l'elemento dell'archivio",
@@ -482,6 +485,7 @@
       "command-required": "Gli archivi 7z e RAR cifrati richiedono l'installazione del comando 7-Zip (7zz o 7z).",
       "encrypted-links-unsupported": "I metadati dei collegamenti 7z cifrati non sono ancora supportati.",
       "extract-limit": "Il comando 7-Zip non è riuscito ad estrarre questo archivio entro i suoi limiti.",
+      "header-invalid": "L'intestazione 7z è danneggiata o incompleta.",
       "header-unlock-failed": "Impossibile sbloccare l'intestazione 7z.",
       "listing-invalid": "Il comando 7-Zip ha restituito un elenco non valido.",
       "members-unlock-failed": "Impossibile sbloccare gli elementi 7z selezionati.",
@@ -893,6 +897,7 @@
     },
     "kind": {
       "archive": "Operazione di archivio",
+      "archive-drag": "Prepara il trascinamento dell'archivio",
       "batch-rename": "Rinomina in batch",
       "copy": "Copia file",
       "create-document": "Crea documento",
@@ -1477,8 +1482,10 @@
     "panel": {
       "calculating": "Calcolo in corso…",
       "close": "Chiudi anteprima",
+      "collapse-text-preview": "Restringi anteprima testo",
       "contents": "Contenuto",
       "empty": "Seleziona un elemento di cui mostrare l'anteprima",
+      "expand-text-preview": "Espandi anteprima testo",
       "file-size": "Dimensione file",
       "open-with": "Apri con…",
       "partial": "Risultato parziale",
@@ -1867,6 +1874,7 @@
       "column-view": "Vista a colonne",
       "column-widths": "Larghezze colonne",
       "context-menus": "Menu contestuali",
+      "dates-times": "Date e orari",
       "deletion-drives": "Eliminazione e unità",
       "files": "File",
       "generation": "Generazione",
@@ -1916,7 +1924,7 @@
       "label": "Menu contestuali compatti"
     },
     "confirm-deletion": {
-      "hint": "Chiedi prima di eliminare senza cestino; Svuota cestino chiede sempre",
+      "hint": "Chiedi prima della cancellazione definitiva; Cestino non disponibile e Svuota Cestino chiede sempre",
       "label": "Conferma eliminazione definitiva"
     },
     "confirm-removal": {
@@ -1926,6 +1934,13 @@
     "corner-radius": {
       "hint": "Modifica il raggio di tutti gli angoli arrotondati",
       "label": "Arrotondamento angoli"
+    },
+    "date-format": {
+      "friendly": "Semplice",
+      "hint": "Come vengono visualizzate le date dei file in elenchi e griglie",
+      "iso": "ISO",
+      "label": "Formato data",
+      "relative": "Relativo"
     },
     "density": {
       "comfortable": "Comodo",
@@ -2135,6 +2150,10 @@
       "placeholder": "Cerca impostazioni",
       "title": "Impostazioni - Ricerca"
     },
+    "search-field": {
+      "hint": "Continua a comparire durante la ricerca o il filtraggio",
+      "label": "Campo di ricerca"
+    },
     "section": {
       "appearance": "Aspetto",
       "file-picker": "Selettore file",
@@ -2153,7 +2172,7 @@
       "label": "Mostra file di backup (*~)"
     },
     "show-delete": {
-      "hint": "Shift+Delete funziona in entrambi i modi",
+      "hint": "Mostra questa azione anche quando è disponibile l'opzione \"Sposta nel Cestino\"",
       "label": "Mostra Elimina definitivamente nei menu contestuali"
     },
     "show-drives": {
@@ -2240,6 +2259,10 @@
       "hint": "Per esempio: foot o kitty. Lascia vuoto per usare $TERMINAL, poi il rilevamento automatico.",
       "label": "Comando del terminale"
     },
+    "thumbnail-checkerboard": {
+      "hint": "Mostra una scacchiera dietro le aree trasparenti delle miniature",
+      "label": "Scacchiera trasparente"
+    },
     "thumbnail-size-limit": {
       "hint": "I file più grandi non avranno miniature; video e audio non sono limitati",
       "label": "Limite di dimensione per la generazione delle miniature"
@@ -2249,6 +2272,12 @@
       "hint": "Tutti i percorsi possono generare miniature sulle condivisioni montate. I percorsi non montati usano le miniature memorizzate nella cache.",
       "label": "Mostra miniature",
       "local-files": "File locali"
+    },
+    "time-format": {
+      "12-hour": "12 ore",
+      "24-hour": "24 ore",
+      "hint": "Formato orario a 12 o 24 ore per i timestamp dei file",
+      "label": "Formato orario"
     },
     "toolbar-order": {
       "hint": "Fai clic con il tasto destro su un pulsante della barra degli strumenti per spostarlo",
@@ -2454,6 +2483,7 @@
       "home": "Home",
       "music": "Musica",
       "pictures": "Immagini",
+      "projects": "Progetti",
       "public": "Pubblico",
       "templates": "Modelli",
       "trash": "Cestino",
@@ -2637,6 +2667,7 @@
       "clone-failed": "Impossibile clonare l'origine",
       "close-failed": "Impossibile chiudere il file copiato",
       "copy-failed": "Impossibile copiare l'origine",
+      "crosses-mount": "Non è possibile rimuovere oggetti oltre i limiti del mount.",
       "inspect-failed": "Impossibile controllare l'elemento",
       "inspect-parent-failed": "Impossibile controllare la cartella superiore",
       "link-metadata-failed": "Impossibile preservare i metadati del collegamento",
@@ -2648,6 +2679,7 @@
       "read-folder-failed": "Impossibile leggere la cartella",
       "readlink-failed": "Impossibile leggere il collegamento simbolico",
       "remove-source-failed": "Impossibile rimuovere la sorgente copiata",
+      "size-mismatch": "La dimensione del file copiato non corrisponde a quella del file originale.",
       "source-changed": "La sorgente è cambiata durante il trasferimento.",
       "source-folder-changed": "La cartella diorigine è cambiata.",
       "special-file": "I file speciali non possono essere trasferiti.",
@@ -2729,7 +2761,7 @@
       "request-extraction": "Impossibile richiedere l'estrazione: {error}",
       "trash-move-start": "Impossibile avviare lo spostamento degli elementi fuori dal Cestino.",
       "trash-source": "Sposta gli elementi direttamente dal Cestino in una cartella locale.",
-      "unsupported-location": "I trasferimenti di file supportano cartelle locali e montate SFTP, SMB o WebDAV al di fuori del Cestino."
+      "unsupported-location": "Il trasferimento dei file richiede posizioni locali, sul dispositivo o remote montate al di fuori del Cestino."
     },
     "history-tree": {
       "cancelled": "Acquisizione della cronologia dei trasferimenti annullata.",
@@ -2807,7 +2839,10 @@
       "destination-changed": "La cartella di destinazione è cambiata durante il download.",
       "destination-contains-source": "Una cartella di destinazione contiene una sorgente selezionata.",
       "destination-publish-changed": "La cartella di destinazione è cambiata durante la pubblicazione.",
+      "device-publication-uncertain": "La destinazione del dispositivo potrebbe essere incompleta. Verificare {path} prima di riprovare.",
       "device-source": "I file da telefoni e fotocamere possono essere copiati o spostati solo in cartelle locali.",
+      "device-source-protected": "Questo dispositivo non può essere rimosso dalla sua posizione originale.",
+      "device-symlink": "I collegamenti simbolici non possono essere trasferiti su un dispositivo MTP.",
       "empty-folder-remains": "Una cartella vuota rimane in {path}",
       "entry-limit": "È stato raggiunto il limite di elementi per il trasferimento.",
       "failed": "Operazione del provider non riuscita.",
@@ -2838,13 +2873,14 @@
       "symlink-failed": "Impossibile creare il collegamento simbolico",
       "symlink-namespace": "I collegamenti simbolici richiedono lo stesso spazio dei nomi locale o del server SFTP.",
       "too-many-sources": "Troppe origini di trasferimento.",
-      "unsupported-location": "Questo trasferimento richiede posizioni locali o montate SFTP, SMB o WebDAV."
+      "unsupported-location": "Questo trasferimento richiede posizioni locali, dispositivi o posizioni remote montate supportate."
     },
     "provider-item": {
       "cancelled": "Operazione annullata.",
       "changed": "L'elemento è cambiato. Riapri questa azione.",
       "contains-mount": "Impossibile eliminare permanentemente una cartella contenente un punto di mount.",
       "cycle": "La cartella contiene un ciclo nel file system.",
+      "delete-denied": "Il provider non consente la cancellazione di questo elemento.",
       "invalid-name": "Il provider ha restituito un nome file non valido.",
       "not-folder": "La destinazione non è una cartella.",
       "replaced": "L'elemento è stato spostato o sostituito. Riapri questa azione.",
@@ -2969,9 +3005,13 @@
       "place-failed": "Impossibile inserire l'elemento nella destinazione",
       "prepare-failed": "Impossibile preparare la destinazione",
       "previous-retained": "La destinazione precedente è cambiata ed è stata conservata in {name}",
+      "rclone-copy-only": "Solo i file e le cartelle standard possono essere copiati su un mount rclone. Utilizzare la funzione Copia e verificare il caricamento prima di eliminare gli originali.",
+      "rclone-partial": "{error} Verificare la presenza di file incompleti nel percorso {path}.",
+      "rclone-replace": "Questo supporto rclone non può sostituire in sicurezza gli elementi esistenti. Scegli Mantieni entrambi o Salta.",
       "remove-merged-failed": "Impossibile rimuovere la cartella di origine unita vuota",
       "remove-staging-failed": "Impossibile rimuovere l'area di stage prima dell'unione: {name}",
       "replace-removes-source": "La sostituzione rimuoverebbe l'origine del trasferimento.",
+      "replace-unsupported": "Questo file system non può sostituire in modo sicuro gli elementi esistenti. Scegli Mantieni entrambi o Salta.",
       "source-changed": "La cartella di origine è cambiata.",
       "source-replaced": "La cartella di origine è stata spostata o sostituita.",
       "special-file": "I file speciali non possono essere trasferiti.",
@@ -3004,7 +3044,9 @@
       "message-one": "Questo elemento verrà eliminato definitivamente. Questa operazione non può essere annullata.",
       "title-items": "Vuoi eliminare {count} elemento?",
       "title-items-plural": "Vuoi eliminare {count} elementi?",
-      "title-named": "Vuoi eliminare „{name}“?"
+      "title-named": "Vuoi eliminare „{name}“?",
+      "unavailable-many": "Non è possibile eliminare questi elementi nel Cestino. Eliminarli definitivamente? Questa operazione è irreversibile.",
+      "unavailable-one": "Non è possibile eliminare questo elemento dal cestino. Eliminarlo definitivamente? Questa operazione è irreversibile."
     },
     "count": {
       "cancelled": "{count} annullati",
@@ -3045,7 +3087,7 @@
     "history": {
       "item-changed": "Un elemento o la sua cartella è cambiato. Questa azione non può più essere annullata o ripetuta.",
       "item-missing": "Impossibile trovare l'elemento nel cestino.",
-      "name-taken": "„{name}“ esiste già nella cartella originale. Spostalo o rinominalo, poi riprova."
+      "name-taken": "“{name}“ esiste già nella cartella originale. Spostalo o rinominalo, poi riprova."
     },
     "listing": {
       "incomplete": "Impossibile completare la lettura del cestino.",
@@ -3138,6 +3180,20 @@
       "grid": "Vista a griglia",
       "list": "Vista a elenco"
     },
+    "month": {
+      "apr": "Apr",
+      "aug": "Ago",
+      "dec": "Dic",
+      "feb": "Feb",
+      "jan": "Gen",
+      "jul": "Lug",
+      "jun": "Giu",
+      "mar": "Mar",
+      "may": "Mag",
+      "nov": "Nov",
+      "oct": "Ott",
+      "sep": "Set"
+    },
     "options": {
       "tooltip": "Opzioni di visualizzazione: {field}, {direction}"
     },
@@ -3168,6 +3224,30 @@
       "smallest-first": "più piccoli prima",
       "title": "Ordina file",
       "z-to-a": "Da Z a A"
+    },
+    "time": {
+      "am": "{time} AM",
+      "days-ago": "{count} giorno fa",
+      "days-ago-plural": "{count} giorni fa",
+      "hours-ago": "{count} ora fa",
+      "hours-ago-plural": "{count} ore fa",
+      "just-now": "Adesso",
+      "minutes-ago": "{count} minuto fa",
+      "minutes-ago-plural": "{count} minuti fa",
+      "month-day": "{month} {day}",
+      "month-day-time": "{month} {day}, {time}",
+      "month-day-year": "{month} {day}, {year}",
+      "months-ago": "{count} mese fa",
+      "months-ago-plural": "{count} mesi fa",
+      "pm": "{time} PM",
+      "today": "Oggi, {time}",
+      "today-only": "Oggi",
+      "weeks-ago": "{count} settimana fa",
+      "weeks-ago-plural": "{count} settimane fa",
+      "years-ago": "{count} anno fa",
+      "years-ago-plural": "{count} anni fa",
+      "yesterday": "Ieri, {time}",
+      "yesterday-only": "Ieri"
     }
   }
 }

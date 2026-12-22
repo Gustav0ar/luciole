@@ -240,7 +240,7 @@
       "empty": "Vider la corbeille…",
       "loading": "Patientez pendant le chargement de la corbeille.",
       "move": "Mettre à la corbeille",
-      "needs-deletable": "Sélectionnez des éléments natifs supprimables en dehors de la Corbeille.",
+      "needs-deletable": "Sélectionnez des éléments natifs supprimables en dehors de la corbeille.",
       "needs-trashed": "Sélectionnez d'abord les éléments directement dans la corbeille.",
       "origin-unavailable": "L'emplacement d'origine est indisponible.",
       "origin-unavailable-some": "L'emplacement d'origine est indisponible pour un ou plusieurs éléments sélectionnés.",
@@ -712,8 +712,8 @@
     "chart": {
       "other": "{count} autre élément",
       "other-plural": "{count} autres éléments",
-      "sunburst": "Sunburst",
-      "treemap": "Carte de densité",
+      "sunburst": "Diagramme en anneaux",
+      "treemap": "Carte proportionnelle",
       "unreadable": "illisible"
     },
     "error": {
