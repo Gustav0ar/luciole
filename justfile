@@ -286,6 +286,6 @@ clean m=mode:
 [arg("m", pattern="debug|release|asan")]
 rebuild m=mode: (clean m) (build m)
 
-# Regenerate the user-guide screenshots in a headless compositor (needs are listed in the script).
+# Regenerate the user-guide and README screenshots in a headless compositor (needs are listed in the script).
 screenshots:
     tools/screenshots.sh
