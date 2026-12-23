@@ -24,13 +24,15 @@ namespace luciole {
   private:
     void reload();
     void scheduleReload();
-    // Watches the config folder, or its parent until the folder exists.
+    // Watches the config folder, or its parent until the folder exists, and the file a linked colors.toml points to.
     void watch();
 
     std::filesystem::path m_path;
     ColorScheme m_scheme;
     std::filesystem::path m_watched;
     std::unique_ptr<DirectoryWatch> m_monitor;
+    std::filesystem::path m_resolved;
+    std::unique_ptr<DirectoryWatch> m_resolvedMonitor;
     GSource* m_debounce = nullptr;
   };
 } // namespace luciole
