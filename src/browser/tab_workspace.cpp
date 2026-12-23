@@ -2,217 +2,255 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
+
+namespace {
+  using luciole::TabId;
+  using luciole::TabWindow;
+
+  void removeTab(TabWindow& window, std::size_t index, TabId tab) {
+    auto& pane = window.panes[index];
+    const auto next = pane.tabs.erase(std::ranges::find(pane.tabs, tab));
+    if (pane.selected == tab) {
+      pane.selected = pane.tabs.empty() ? 0 : next == pane.tabs.end() ? pane.tabs.back() : *next;
+    }
+    if (window.active == tab) {
+      window.active = pane.selected ? pane.selected : window.panes[1 - index].selected;
+    }
+    if (window.panes[0].tabs.empty()) {
+      window.panes[0] = std::exchange(window.panes[1], {});
+    }
+  }
+} // namespace
+
+std::optional<std::size_t> luciole::TabWindow::paneFor(TabId tab) const {
+  for (std::size_t i = 0; i < panes.size(); ++i) {
+    if (std::ranges::contains(panes[i].tabs, tab)) {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
+std::size_t luciole::TabWorkspace::openTabCount() const {
+  std::size_t count = 0;
+  for (const auto& [id, window] : m_windows) {
+    (void)id;
+    count += window.tabCount();
+  }
+  return count;
+}
 
 luciole::WindowId luciole::TabWorkspace::addWindow() {
   const auto id = ++m_nextWindow;
   m_windows.emplace(id, TabWindow{});
   return id;
 }
-void luciole::TabWorkspace::save(TabWindow& window) {
-  if (window.selected) {
-    m_layouts.at(window.selected) = static_cast<const TabLayout&>(window);
+
+std::vector<luciole::TabId> luciole::TabWorkspace::restore(WindowId id, std::size_t count, std::size_t firstSecondary) {
+  const auto found = m_windows.find(id);
+  const auto open = openTabCount();
+  // Paired sessions can hold twice the tab limit. Only startup may restore that many (restorePairedSession).
+  if (found == m_windows.end()
+      || found->second.active
+      || !firstSecondary
+      || firstSecondary > count
+      || count > 2 * tabLimit
+      || (open && open + count > tabLimit)) {
+    return {};
   }
+  auto& window = found->second;
+  std::vector<TabId> tabs;
+  tabs.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    auto& pane = window.panes[i < firstSecondary ? 0 : 1];
+    tabs.push_back(++m_nextTab);
+    pane.tabs.push_back(tabs.back());
+    if (!pane.selected) {
+      pane.selected = tabs.back();
+    }
+  }
+  window.active = tabs.front();
+  return tabs;
 }
-void luciole::TabWorkspace::load(TabWindow& window, TabId tab) {
-  window.selected = tab;
-  static_cast<TabLayout&>(window) = tab ? m_layouts.at(tab) : TabLayout{};
+
+bool luciole::TabWorkspace::append(WindowId id, TabId tab, bool activate, TabId source) {
+  const auto found = m_windows.find(id);
+  if (found == m_windows.end() || openTabCount() >= tabLimit) {
+    return false;
+  }
+  auto& window = found->second;
+  const auto target = source ? window.paneFor(source) : window.activeIndex();
+  if (!target) {
+    return false;
+  }
+  auto& pane = window.panes[*target];
+  pane.tabs.push_back(tab);
+  if (activate || !pane.selected) {
+    pane.selected = window.active = tab;
+  }
+  return true;
 }
-luciole::TabId luciole::TabWorkspace::addTab(WindowId id, bool activate) {
-  auto found = m_windows.find(id);
+
+luciole::TabId luciole::TabWorkspace::addTab(WindowId id, bool activate, TabId source) {
+  return append(id, m_nextTab + 1, activate, source) ? ++m_nextTab : 0;
+}
+
+std::optional<luciole::WindowId> luciole::TabWorkspace::owner(TabId tab) const {
+  for (const auto& [id, window] : m_windows) {
+    if (window.paneFor(tab)) {
+      return id;
+    }
+  }
+  return std::nullopt;
+}
+
+bool luciole::TabWorkspace::select(WindowId id, TabId tab) {
+  const auto found = m_windows.find(id);
   if (found == m_windows.end()) {
-    return 0;
+    return false;
   }
-  if (openTabCount() >= tabLimit) {
+  for (auto& pane : found->second.panes) {
+    if (std::ranges::contains(pane.tabs, tab)) {
+      pane.selected = found->second.active = tab;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool luciole::TabWorkspace::focus(WindowId id, TabId page) {
+  const auto found = m_windows.find(id);
+  if (found == m_windows.end()
+      || !page
+      || (page != found->second.panes[0].selected && page != found->second.panes[1].selected)) {
+    return false;
+  }
+  found->second.active = page;
+  return true;
+}
+
+void luciole::TabWorkspace::rememberClosed(TabId tab) {
+  m_closed.push_back(tab);
+  if (m_closed.size() > 16) {
+    m_closed.erase(m_closed.begin());
+  }
+}
+
+bool luciole::TabWorkspace::close(TabId tab) {
+  const auto id = owner(tab);
+  if (!id) {
+    return false;
+  }
+  auto& window = m_windows.at(*id);
+  removeTab(window, *window.paneFor(tab), tab);
+  rememberClosed(tab);
+  return true;
+}
+
+bool luciole::TabWorkspace::reopen(WindowId id, TabId source) {
+  if (m_closed.empty() || !append(id, m_closed.back(), true, source)) {
+    return false;
+  }
+  m_closed.pop_back();
+  return true;
+}
+
+bool luciole::TabWorkspace::move(TabId tab, WindowId destination, std::size_t index, TabId target) {
+  const auto origin = owner(tab);
+  if (!origin || !m_windows.contains(destination)) {
+    return false;
+  }
+  auto& from = m_windows.at(*origin);
+  auto& to = m_windows.at(destination);
+  const auto sourceIndex = *from.paneFor(tab);
+  auto& source = from.panes[sourceIndex];
+  const auto pane = target ? to.paneFor(target) : *origin == destination ? sourceIndex : to.activeIndex();
+  if (!pane) {
+    return false;
+  }
+  auto& dest = to.panes[*pane];
+  const bool reorder = &source == &dest;
+  if (reorder) {
+    std::erase(dest.tabs, tab);
+  }
+  dest.tabs.insert(dest.tabs.begin() + static_cast<std::ptrdiff_t>(std::min(index, dest.tabs.size())), tab);
+  if (!reorder) {
+    dest.selected = tab;
+    removeTab(from, sourceIndex, tab);
+    to.active = tab;
+  }
+  return true;
+}
+
+luciole::TabId luciole::TabWorkspace::addPane(WindowId id) {
+  const auto found = m_windows.find(id);
+  if (found == m_windows.end() || !found->second.active || found->second.split() || openTabCount() >= tabLimit) {
     return 0;
   }
   const auto tab = ++m_nextTab;
-  m_layouts.emplace(tab, TabLayout{.primary = tab, .active = tab, .secondary = std::nullopt});
-  auto& window = found->second;
-  save(window);
-  window.tabs.push_back(tab);
-  if (activate || !window.selected) {
-    load(window, tab);
-  }
+  found->second.panes[1] = {.tabs = {tab}, .selected = tab};
+  found->second.active = tab;
   return tab;
 }
-std::optional<luciole::TabId> luciole::TabWorkspace::tabFor(TabId page) const {
-  for (const auto& [id, layout] : m_layouts) {
-    if (page == id || page == layout.primary || page == layout.secondary) {
-      return id;
-    }
-  }
-  return std::nullopt;
-}
-std::vector<luciole::TabId> luciole::TabWorkspace::pages(TabId page) const {
-  const auto tab = tabFor(page);
-  if (!tab) {
-    return {};
-  }
-  const auto& layout = m_layouts.at(*tab);
-  std::vector<TabId> result{layout.primary};
-  if (layout.secondary) {
-    result.push_back(*layout.secondary);
-  }
-  return result;
-}
-std::optional<luciole::WindowId> luciole::TabWorkspace::owner(TabId page) const {
-  const auto tab = tabFor(page);
-  if (!tab) {
-    return std::nullopt;
-  }
-  for (const auto& [id, window] : m_windows) {
-    if (std::ranges::contains(window.tabs, *tab)) {
-      return id;
-    }
-  }
-  return std::nullopt;
-}
-bool luciole::TabWorkspace::select(WindowId id, TabId tab) {
-  const auto found = m_windows.find(id);
-  if (found == m_windows.end() || !std::ranges::contains(found->second.tabs, tab)) {
-    return false;
-  }
-  save(found->second);
-  load(found->second, tab);
-  return true;
-}
-bool luciole::TabWorkspace::focus(WindowId id, TabId page) {
-  const auto found = m_windows.find(id);
-  if (found == m_windows.end() || (page != found->second.primary && page != found->second.secondary)) {
-    return false;
-  }
-  found->second.active = page;
-  save(found->second);
-  return true;
-}
-void luciole::TabWorkspace::remove(TabWindow& window, TabId tab) {
-  save(window);
-  const auto found = std::ranges::find(window.tabs, tab);
-  const auto index = static_cast<std::size_t>(found - window.tabs.begin());
-  window.tabs.erase(found);
-  if (window.selected == tab) {
-    load(window, window.tabs.empty() ? 0 : window.tabs[std::min(index, window.tabs.size() - 1)]);
-  }
-}
-bool luciole::TabWorkspace::close(TabId page) {
-  const auto id = owner(page), tab = tabFor(page);
-  if (!id || !tab) {
-    return false;
-  }
-  remove(m_windows.at(*id), *tab);
-  m_closed.push_back(*tab);
-  if (m_closed.size() > 16) {
-    m_layouts.erase(m_closed.front());
-    m_closed.erase(m_closed.begin());
-  }
-  return true;
-}
-bool luciole::TabWorkspace::reopen(WindowId id) {
-  if (m_closed.empty() || !m_windows.contains(id)) {
-    return false;
-  }
-  if (openTabCount() >= tabLimit) {
-    return false;
-  }
-  const auto tab = m_closed.back();
-  m_closed.pop_back();
-  auto& window = m_windows.at(id);
-  save(window);
-  window.tabs.push_back(tab);
-  load(window, tab);
-  return true;
-}
-bool luciole::TabWorkspace::move(TabId page, WindowId destination, std::size_t index) {
-  const auto origin = owner(page), tab = tabFor(page);
-  if (!origin || !tab || !m_windows.contains(destination)) {
-    return false;
-  }
-  if (*origin == destination) {
-    auto& tabs = m_windows.at(destination).tabs;
-    std::erase(tabs, *tab);
-    tabs.insert(tabs.begin() + static_cast<std::ptrdiff_t>(std::min(index, tabs.size())), *tab);
-    return true;
-  }
-  remove(m_windows.at(*origin), *tab);
-  auto& window = m_windows.at(destination);
-  save(window);
-  window.tabs.insert(window.tabs.begin() + static_cast<std::ptrdiff_t>(std::min(index, window.tabs.size())), *tab);
-  load(window, *tab);
-  return true;
-}
-luciole::TabId luciole::TabWorkspace::addPane(WindowId id) {
-  const auto found = m_windows.find(id);
-  if (found == m_windows.end() || !found->second.selected || found->second.secondary) {
-    return 0;
-  }
-  const auto page = ++m_nextTab;
-  found->second.secondary = page;
-  found->second.active = page;
-  save(found->second);
-  return page;
-}
+
 bool luciole::TabWorkspace::unsplit(WindowId id) {
-  const auto found = m_windows.find(id);
-  if (found == m_windows.end()) {
-    return false;
-  }
-  auto& window = found->second;
-  window.primary = window.active;
-  window.secondary.reset();
-  save(window);
-  return true;
+  const auto inactive = other(id);
+  return inactive && closePane(id, *inactive);
 }
+
 bool luciole::TabWorkspace::closePane(WindowId id, TabId page) {
   const auto found = m_windows.find(id);
-  if (found == m_windows.end() || !found->second.secondary) {
+  if (found == m_windows.end() || !found->second.split()) {
     return false;
   }
   auto& window = found->second;
-  if (page == window.primary) {
-    window.primary = *window.secondary;
-  } else if (page != window.secondary) {
+  if (page == window.panes[0].selected) {
+    std::swap(window.panes[0], window.panes[1]);
+  } else if (page != window.panes[1].selected) {
     return false;
   }
-  window.secondary.reset();
-  window.active = window.primary;
-  save(window);
+  for (auto tab : window.panes[1].tabs) {
+    if (tab != page) {
+      rememberClosed(tab);
+    }
+  }
+  rememberClosed(page);
+  window.panes[1] = {};
+  window.active = window.panes[0].selected;
   return true;
 }
-std::optional<luciole::TabLayout> luciole::TabWorkspace::layout(TabId page) const {
-  const auto tab = tabFor(page);
-  if (!tab) {
-    return std::nullopt;
-  }
-  return m_layouts.at(*tab);
-}
+
 bool luciole::TabWorkspace::swap(WindowId id) {
   const auto found = m_windows.find(id);
-  if (found == m_windows.end() || !found->second.secondary) {
+  if (found == m_windows.end() || !found->second.split()) {
     return false;
   }
-  std::swap(found->second.primary, *found->second.secondary);
-  save(found->second);
+  std::swap(found->second.panes[0], found->second.panes[1]);
   return true;
 }
+
 bool luciole::TabWorkspace::resize(WindowId id, float value) {
   const auto found = m_windows.find(id);
   if (found == m_windows.end() || !std::isfinite(value)) {
     return false;
   }
   found->second.fraction = std::clamp(value, 0.2F, 0.8F);
-  save(found->second);
   return true;
 }
+
 std::optional<luciole::TabId> luciole::TabWorkspace::other(WindowId id) const {
   const auto found = m_windows.find(id);
-  if (found == m_windows.end() || !found->second.secondary) {
+  if (found == m_windows.end() || !found->second.split()) {
     return std::nullopt;
   }
-  return found->second.active == found->second.primary ? found->second.secondary : std::optional(found->second.primary);
+  const auto& window = found->second;
+  return window.panes[1 - window.activeIndex()].selected;
 }
+
 bool luciole::TabWorkspace::removeWindow(WindowId id) {
   const auto found = m_windows.find(id);
-  if (found == m_windows.end() || !found->second.tabs.empty()) {
+  if (found == m_windows.end() || found->second.tabCount() != 0) {
     return false;
   }
   m_windows.erase(found);

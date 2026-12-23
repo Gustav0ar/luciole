@@ -205,7 +205,8 @@ public:
   // Moves the page to another window: its surface and that window's input dispatcher.
   void rebind(luciole::WindowSurface& surface, InputDispatcher& dispatcher);
   // `roundCorner`: this pane starts the content plane beside the sidebar and rounds its top-left corner.
-  void prepare(LayoutRect bounds, bool active, bool roundCorner);
+  void prepare(LayoutRect bounds, bool active, bool roundCorner, bool showTabs = false);
+  LayoutRect paneTabBounds() const;
   void deactivate();
   void hide();
   void mount(Node& host);

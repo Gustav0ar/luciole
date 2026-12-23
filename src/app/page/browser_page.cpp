@@ -1,6 +1,7 @@
 #include "app/page/browser_page.h"
 
 #include "app/startup_trace.h"
+#include "app/workspace_layout.h"
 #include "browser/action_registry.h"
 #include "browser/browser_controller.h"
 #include "browser/location_presentation.h"
@@ -874,7 +875,13 @@ void BrowserPage::rebind(luciole::WindowSurface& surface, InputDispatcher& dispa
   m_dispatcher = &dispatcher;
 }
 
-void BrowserPage::prepare(LayoutRect bounds, bool active, bool roundCorner) {
+LayoutRect BrowserPage::paneTabBounds() const {
+  float x = 0, y = 0;
+  Node::absolutePosition(m_paneTitle, x, y);
+  return {x, y + (m_paneTitle->height() - kTabStripHeight) * 0.5F, m_paneTitle->width(), kTabStripHeight};
+}
+
+void BrowserPage::prepare(LayoutRect bounds, bool active, bool roundCorner, bool showTabs) {
   m_pageBounds = bounds;
   if (!m_visible) {
     m_visible = true;
@@ -889,7 +896,7 @@ void BrowserPage::prepare(LayoutRect bounds, bool active, bool roundCorner) {
   const bool split = m_hasOther && m_hasOther();
   m_paneHeader->setVisible(split);
   m_paneHeader->setParticipatesInLayout(split);
-  m_paneTitle->setText(title());
+  m_paneTitle->setText(showTabs ? std::string{} : title());
   m_paneTitle->setColor(colorSpecFromRole(active ? ColorRole::Primary : ColorRole::OnSurfaceVariant));
   prepareFrame(true, true);
   stampFocusKeys(*m_root);

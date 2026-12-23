@@ -92,6 +92,38 @@ namespace {
     TEST_CHECK(::stat(path.c_str(), &after) == 0 && before.st_ino == after.st_ino);
   }
 
+  void testPaneTabs() {
+    Fixture fixture;
+    StateStore store(fixture.path());
+    TEST_CHECK(store.load());
+    auto split = window("/tmp/left");
+    for (const auto* path : {"/tmp/right", "/tmp/third", "/tmp/fourth"}) {
+      split.tabs.push_back({.primary = Location::fromPath(path), .secondary = std::nullopt});
+    }
+    split.activeTab = 2;
+    split.split = luciole::SavedSplit{.firstSecondary = 1, .otherTab = 0};
+    TEST_CHECK(store.saveWindows({split}) == AtomicWriteState::Durable);
+    StateStore restored(fixture.path());
+    TEST_CHECK(restored.load() && restored.state().windows == std::vector{split});
+    split.split->otherTab = 1;
+    TEST_CHECK(store.saveWindows({split}) == AtomicWriteState::NotCommitted);
+    split.split->otherTab = 0;
+    split.tabs.front().secondary = Location::fromPath("/tmp/paired");
+    TEST_CHECK(store.saveWindows({split}) == AtomicWriteState::NotCommitted);
+    for (const auto* invalid :
+         {"first_secondary = 1", "other_tab = 0", "first_secondary = 2, other_tab = 0",
+          "first_secondary = 1, other_tab = 2", "first_secondary = 1, other_tab = -1"}) {
+      write(
+          fixture.path(),
+          std::string("schema_version = 1\nwindows = [{active_tab = 1, ")
+              + invalid
+              + ", tabs = [{primary_uri='file:///tmp/one', active_pane='primary'},"
+                "{primary_uri='file:///tmp/two', active_pane='primary'}]}]\n"
+      );
+      TEST_CHECK(!restored.load());
+    }
+  }
+
   void testSectionMergingAndConflicts() {
     Fixture fixture;
     StateStore first(fixture.path());
@@ -357,6 +389,7 @@ namespace {
 int main() {
   try {
     testRoundtrip();
+    testPaneTabs();
     testSectionMergingAndConflicts();
     testEmptyPlacesSnapshot();
     testInvalidStateAndRecovery();

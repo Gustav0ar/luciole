@@ -79,12 +79,24 @@ namespace {
       if (window.activeTab >= window.tabs.size()) {
         add(key + ".active_tab", "active tab is outside the saved tab list");
       }
+      if (window.split) {
+        const auto [first, other] = *window.split;
+        if (!first || first >= window.tabs.size()) {
+          add(key + ".first_secondary", "each pane must have at least one tab");
+        }
+        if (other >= window.tabs.size() || (other < first) == (window.activeTab < first)) {
+          add(key + ".other_tab", "other tab must be in the opposite pane");
+        }
+      }
       for (std::size_t j = 0; j < window.tabs.size(); ++j) {
         const auto& tab = window.tabs[j];
         const auto tabKey = std::format("{}.tabs[{}]", key, j);
         location(tab.primary, tabKey + ".primary_uri");
         if (tab.secondary) {
           location(*tab.secondary, tabKey + ".secondary_uri");
+          if (window.split) {
+            add(tabKey + ".secondary_uri", "a tab in a split window holds one location");
+          }
         }
         if ((tab.activePane != luciole::ActivePane::Primary && tab.activePane != luciole::ActivePane::Secondary)
             || (tab.activePane == luciole::ActivePane::Secondary && !tab.secondary)) {
@@ -153,16 +165,22 @@ namespace {
         issue(node, key, "expected a window table");
         return std::nullopt;
       }
-      unknownKeys(*table, key + ".", {"tabs", "active_tab"}, "unknown state field");
+      unknownKeys(*table, key + ".", {"tabs", "active_tab", "first_secondary", "other_tab"}, "unknown state field");
       luciole::SavedWindow result;
-      const auto* active = table->get("active_tab");
-      if (active == nullptr
-          || !active->is_integer()
-          || active->as_integer()->get() < 0
-          || active->as_integer()->get() >= static_cast<std::int64_t>(kMaxTabs)) {
-        issue(active != nullptr ? *active : node, key + ".active_tab", "expected an integer from 0 to 63");
-      } else {
-        result.activeTab = static_cast<std::size_t>(active->as_integer()->get());
+      const auto index = [&](const char* field) -> std::size_t {
+        const auto* value = table->get(field);
+        if (!value
+            || !value->is_integer()
+            || value->as_integer()->get() < 0
+            || value->as_integer()->get() >= static_cast<std::int64_t>(kMaxTabs)) {
+          issue(value ? *value : node, key + "." + field, "expected an integer from 0 to 63");
+          return 0;
+        }
+        return static_cast<std::size_t>(value->as_integer()->get());
+      };
+      result.activeTab = index("active_tab");
+      if (table->contains("first_secondary") || table->contains("other_tab")) {
+        result.split = luciole::SavedSplit{.firstSecondary = index("first_secondary"), .otherTab = index("other_tab")};
       }
       if (const auto* tabs = array(*table, "tabs", key + ".tabs", kMaxTabs, true)) {
         for (std::size_t i = 0; i < tabs->size(); ++i) {
@@ -311,9 +329,12 @@ namespace {
         }
         tabs.push_back(std::move(value));
       }
-      windows.push_back(
-          toml::table{{"active_tab", static_cast<std::int64_t>(window.activeTab)}, {"tabs", std::move(tabs)}}
-      );
+      toml::table record{{"active_tab", static_cast<std::int64_t>(window.activeTab)}, {"tabs", std::move(tabs)}};
+      if (window.split) {
+        record.insert("first_secondary", static_cast<std::int64_t>(window.split->firstSecondary));
+        record.insert("other_tab", static_cast<std::int64_t>(window.split->otherTab));
+      }
+      windows.push_back(std::move(record));
     }
     toml::table document{
         {"schema_version", luciole::kSchemaVersion},
