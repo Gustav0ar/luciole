@@ -1436,6 +1436,10 @@ void BrowserPage::keyboard(const KeyboardEvent& event) {
     m_menuController.key(event);
     return;
   }
+  // A new tab is active before its first frame builds the scene these handlers use.
+  if (m_root == nullptr) {
+    return;
+  }
   if (m_archiveController.key(event) || m_diskUsageController.key(event)) {
     return;
   }
