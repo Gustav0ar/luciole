@@ -1,4 +1,5 @@
 #include "browser/tab_workspace.h"
+#include "config/state_store.h"
 #include "test_check.h"
 
 #include <algorithm>
@@ -14,20 +15,35 @@ namespace {
     std::size_t tabCount = 0;
     for (const auto& [id, window] : workspace.windows()) {
       tabCount += window.tabCount();
-      TEST_CHECK(window.panes[0].selected || !window.split());
-      TEST_CHECK(window.active == window.activePane().selected);
+      TEST_CHECK(window.panes[0].selected || !window.hasPaneTabs());
+      TEST_CHECK(window.active == workspace.layout(window.activePane().selected).active);
+      const auto visible = workspace.visible(window);
+      TEST_CHECK(visible.active == window.active);
+      TEST_CHECK(visible.active == visible.primary || visible.active == visible.secondary);
+      TEST_CHECK(workspace.other(id).has_value() == (visible.secondary != 0));
       TEST_CHECK(std::isfinite(window.fraction) && window.fraction >= 0.2F && window.fraction <= 0.8F);
       for (const auto& pane : window.panes) {
         TEST_CHECK(pane.tabs.empty() ? !pane.selected : std::ranges::contains(pane.tabs, pane.selected));
         for (auto tab : pane.tabs) {
-          TEST_CHECK(tab && ids.insert(tab).second && workspace.owner(tab) == id);
+          TEST_CHECK(tab && workspace.owner(tab) == id);
+          const auto pages = workspace.layout(tab);
+          TEST_CHECK(pages.primary && ids.insert(pages.primary).second && workspace.owner(pages.primary) == id);
+          if (pages.secondary) {
+            TEST_CHECK(!window.hasPaneTabs());
+            TEST_CHECK(ids.insert(pages.secondary).second && workspace.owner(pages.secondary) == id);
+            TEST_CHECK(workspace.tabFor(pages.secondary) == tab && workspace.tabFor(pages.primary) == tab);
+          }
         }
       }
     }
     TEST_CHECK(tabCount == workspace.openTabCount());
     TEST_CHECK(tabCount <= limit);
     for (auto tab : workspace.closed()) {
-      TEST_CHECK(ids.insert(tab).second && !workspace.owner(tab));
+      const auto pages = workspace.layout(tab);
+      TEST_CHECK(ids.insert(pages.primary).second && !workspace.owner(pages.primary));
+      if (pages.secondary) {
+        TEST_CHECK(ids.insert(pages.secondary).second && !workspace.owner(pages.secondary));
+      }
     }
     TEST_CHECK(workspace.closed().size() <= 16);
   }
@@ -47,11 +63,11 @@ namespace {
     TEST_CHECK(!workspace.focus(window, c) && workspace.focus(window, d));
     TEST_CHECK(workspace.select(window, c) && workspace.other(window) == a);
     TEST_CHECK(view.fraction == 0.35F);
-    TEST_CHECK(workspace.swap(window) && view.active == c);
+    TEST_CHECK(workspace.swapPanes(c) && view.active == c);
     TEST_CHECK(view.panes[0].tabs == std::vector({c, d}) && view.panes[1].tabs == std::vector({a, b}));
     TEST_CHECK(workspace.move(b, window, 0) && view.panes[1].tabs == std::vector({b, a}));
     TEST_CHECK(workspace.move(d, other, 0) && workspace.owner(d) == other && view.active == c);
-    TEST_CHECK(workspace.move(c, other, 1) && !view.split() && view.active == a);
+    TEST_CHECK(workspace.move(c, other, 1) && !view.hasPaneTabs() && view.active == a);
     TEST_CHECK(workspace.windows().at(other).activePane().tabs == std::vector({d, c}));
     TEST_CHECK(!workspace.select(window, c) && !workspace.addTab(window, false, c));
     invariant(workspace);
@@ -74,7 +90,7 @@ namespace {
     TEST_CHECK(view.active == foreground && workspace.other(window) == left);
     TEST_CHECK(workspace.close(foreground) && view.active == background);
     TEST_CHECK(workspace.close(left) && view.active == background && workspace.other(window) == original);
-    TEST_CHECK(workspace.close(original) && !view.split() && view.active == background);
+    TEST_CHECK(workspace.close(original) && !view.hasPaneTabs() && view.active == background);
     invariant(workspace);
   }
 
@@ -88,7 +104,7 @@ namespace {
     TEST_CHECK(view.active == b && workspace.other(window) == a);
     TEST_CHECK(view.panes[1].tabs == std::vector({b, c}));
     TEST_CHECK(!workspace.move(a, window, 0, 999));
-    TEST_CHECK(workspace.move(a, window, 1, b) && !view.split());
+    TEST_CHECK(workspace.move(a, window, 1, b) && !view.hasPaneTabs());
     TEST_CHECK(view.active == a && view.activePane().tabs == std::vector({b, a, c}));
     invariant(workspace);
   }
@@ -100,14 +116,14 @@ namespace {
     const auto c = workspace.addPane(window), d = workspace.addTab(window);
     const auto& view = workspace.windows().at(window);
     TEST_CHECK(!workspace.closePane(window, a));
-    TEST_CHECK(workspace.closePane(window, b) && view.active == d && !view.split());
+    TEST_CHECK(workspace.closePane(window, b) && view.active == d && !view.hasPaneTabs());
     TEST_CHECK(view.activePane().tabs == std::vector({c, d}));
     TEST_CHECK(!workspace.owner(a) && !workspace.owner(b) && workspace.closed().back() == b);
     TEST_CHECK(!workspace.closePane(window, d) && !workspace.unsplit(window));
     const auto added = workspace.addPane(window);
     TEST_CHECK(!workspace.focus(window, c));
     TEST_CHECK(workspace.focus(window, d) && workspace.unsplit(window));
-    TEST_CHECK(view.active == d && !workspace.owner(added) && !view.split());
+    TEST_CHECK(view.active == d && !workspace.owner(added) && !view.hasPaneTabs());
     TEST_CHECK(workspace.addPane(window) && workspace.reopen(window));
     TEST_CHECK(view.active == added && workspace.other(window) == d);
     TEST_CHECK(workspace.unsplit(window) && view.active == added && !workspace.owner(d));
@@ -139,16 +155,93 @@ namespace {
     const auto window = workspace.addWindow();
     const auto other = workspace.addWindow();
     constexpr auto count = luciole::TabWorkspace::tabLimit;
-    TEST_CHECK(workspace.restore(window, 2 * count + 1, count).empty());
-    const auto tabs = workspace.restore(window, 2 * count, count);
-    TEST_CHECK(tabs.size() == 2 * count);
-    TEST_CHECK(workspace.select(window, tabs[count - 1]) && workspace.select(window, tabs.back()));
-    TEST_CHECK(workspace.other(window) == tabs[count - 1]);
-    TEST_CHECK(!workspace.addTab(window) && workspace.restore(other, 1, 1).empty());
+    luciole::SavedWindow saved;
+    saved.tabs.assign(
+        count, {.primary = luciole::Location::fromPath("/left"), .secondary = luciole::Location::fromPath("/right")}
+    );
+    saved.activeTab = count - 1;
+    saved.tabs.back().activePane = luciole::ActivePane::Secondary;
+    TEST_CHECK(workspace.restore(window, saved, 2 * count - 1).empty());
+    const auto tabs = workspace.restore(window, saved, 2 * count);
+    TEST_CHECK(tabs.size() == count && workspace.windows().at(window).active == tabs.back().secondary);
+    TEST_CHECK(workspace.other(window) == tabs.back().primary);
+    TEST_CHECK(!workspace.addTab(window) && workspace.restore(other, saved, 2 * count).empty());
     invariant(workspace, 2 * count);
     TEST_CHECK(workspace.unsplit(window) && workspace.openTabCount() == count);
     TEST_CHECK(!workspace.addTab(window) && !workspace.reopen(window));
-    TEST_CHECK(workspace.close(tabs.back()) && workspace.reopen(window));
+    TEST_CHECK(workspace.close(tabs.back().secondary) && workspace.reopen(window));
+    invariant(workspace);
+  }
+
+  void splitInsideTab() {
+    luciole::TabWorkspace workspace;
+    workspace.setTabsPerPane(false);
+    const auto window = workspace.addWindow();
+    const auto other = workspace.addWindow();
+    const auto left = workspace.addTab(window);
+    const auto right = workspace.addPane(window);
+    const auto& view = workspace.windows().at(window);
+    TEST_CHECK(right && view.tabCount() == 1 && workspace.other(window) == left);
+    TEST_CHECK(workspace.resize(window, 0.35F));
+    const auto single = workspace.addTab(window, true, right);
+    TEST_CHECK(single && !workspace.other(window) && view.active == single);
+    TEST_CHECK(workspace.swapPanes(right) && view.active == single && !workspace.other(window));
+    TEST_CHECK(workspace.select(window, left) && view.active == right && workspace.other(window) == left);
+    TEST_CHECK(workspace.visible(view).fraction == 0.35F);
+    TEST_CHECK(!workspace.swapPanes(single) && workspace.visible(view).primary == right);
+    TEST_CHECK(workspace.focus(window, left) && workspace.select(window, single));
+    TEST_CHECK(workspace.select(window, left) && view.active == left && workspace.other(window) == right);
+    TEST_CHECK(workspace.close(right) && view.active == single && !workspace.owner(left));
+    TEST_CHECK(workspace.reopen(window) && view.active == left && workspace.other(window) == right);
+    TEST_CHECK(workspace.move(right, other, 0) && view.active == single);
+    TEST_CHECK(workspace.owner(right) == other && workspace.owner(left) == other);
+    TEST_CHECK(workspace.closePane(other, left) && !workspace.owner(left));
+    TEST_CHECK(!workspace.other(other) && workspace.windows().at(other).active == right);
+    TEST_CHECK(workspace.addPane(other) && workspace.focus(other, right) && workspace.unsplit(other));
+    TEST_CHECK(workspace.windows().at(other).active == right);
+    invariant(workspace);
+  }
+
+  void changeTabMode() {
+    luciole::TabWorkspace workspace;
+    const auto window = workspace.addWindow();
+    const auto a = workspace.addTab(window), b = workspace.addTab(window);
+    const auto c = workspace.addPane(window), d = workspace.addTab(window);
+    const auto& view = workspace.windows().at(window);
+    workspace.setTabsPerPane(false);
+    TEST_CHECK(view.active == d && workspace.other(window) == b && !view.hasPaneTabs());
+    TEST_CHECK(view.panes[0].tabs == std::vector({a, b, c}));
+    TEST_CHECK(workspace.select(window, a) && !workspace.other(window));
+    const auto extra = workspace.addPane(window);
+    TEST_CHECK(extra && workspace.focus(window, a));
+    workspace.setTabsPerPane(true);
+    TEST_CHECK(view.active == a && workspace.other(window) == extra);
+    TEST_CHECK(view.panes[0].tabs == std::vector({a, b, c}) && view.panes[1].tabs == std::vector({extra, d}));
+    workspace.setTabsPerPane(false);
+    TEST_CHECK(workspace.close(a));
+    workspace.setTabsPerPane(true);
+    TEST_CHECK(workspace.reopen(window) && view.active == a);
+    TEST_CHECK(workspace.reopen(window) && view.active == extra);
+    invariant(workspace);
+  }
+
+  void restoreSharedBar() {
+    luciole::TabWorkspace workspace;
+    workspace.setTabsPerPane(false);
+    const auto window = workspace.addWindow();
+    luciole::SavedWindow saved;
+    saved.tabs.assign(5, {.primary = luciole::Location::fromPath("/home"), .secondary = std::nullopt});
+    saved.split = luciole::SavedSplit{.firstSecondary = 2, .otherTab = 1};
+    saved.activeTab = 3;
+    const auto tabs = workspace.restore(window, saved, 5);
+    const auto& view = workspace.windows().at(window);
+    TEST_CHECK(tabs.size() == 5 && view.active == tabs[3].primary && workspace.other(window) == tabs[1].primary);
+    TEST_CHECK(view.panes[0].tabs == std::vector({tabs[0].primary, tabs[1].primary, tabs[2].primary, tabs[4].primary}));
+    TEST_CHECK(workspace.unsplit(window) && view.tabCount() == 4 && view.active == tabs[3].primary);
+    while (workspace.openTabCount() < luciole::TabWorkspace::tabLimit) {
+      TEST_CHECK(workspace.addTab(window));
+    }
+    TEST_CHECK(!workspace.addTab(window) && workspace.addPane(window));
     invariant(workspace);
   }
 
@@ -161,7 +254,13 @@ namespace {
     for (int i = 0; i < 10000; ++i) {
       const auto window = 1 + random() % 4;
       const auto page = 1 + random() % 500;
-      switch (random() % 12) {
+      switch (random() % 14) {
+      case 12:
+        workspace.setTabsPerPane(random() % 2 != 0);
+        break;
+      case 13:
+        workspace.close(workspace.windows().at(window).active);
+        break;
       case 0:
         workspace.addTab(window, random() % 2 != 0);
         break;
@@ -184,7 +283,7 @@ namespace {
         workspace.unsplit(window);
         break;
       case 7:
-        workspace.swap(window);
+        workspace.swapPanes(workspace.windows().at(window).active);
         break;
       case 8:
         workspace.resize(window, static_cast<float>(random() % 400) / 100 - 1);
@@ -201,7 +300,7 @@ namespace {
         workspace.focus(window, page);
         break;
       }
-      invariant(workspace);
+      invariant(workspace, 2 * luciole::TabWorkspace::tabLimit);
     }
     TEST_CHECK(!workspace.resize(1, NAN));
   }
@@ -214,6 +313,9 @@ int main() {
     closeEitherPane();
     windowsShareTabLimit();
     restorePairedSession();
+    splitInsideTab();
+    changeTabMode();
+    restoreSharedBar();
     transitions();
     std::println("tab workspace checks passed");
   } catch (const std::exception& error) {

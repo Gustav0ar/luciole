@@ -2263,6 +2263,10 @@
       "hint": "Even with a single tab",
       "label": "Always Show Tab Bar"
     },
+    "tabs-per-pane": {
+      "hint": "Give each pane its own tabs. Turn off to split individual tabs.",
+      "label": "Tabs per Pane"
+    },
     "terminal-command": {
       "hint": "For example: foot or kitty. Leave empty to use $TERMINAL, then automatic discovery.",
       "label": "Terminal Command"

@@ -126,6 +126,23 @@ namespace {
     fixture.write("config.toml", "[browser]\nswitch_to_new_tab = true\n");
     TEST_CHECK(restored.reload() && restored.settings().browser.switchToNewTab);
   }
+  void testTabsPerPane() {
+    using Preference = luciole::BrowserPreference;
+    Fixture fixture;
+    luciole::ConfigService service(fixture.paths());
+    TEST_CHECK(service.reload() && service.settings().browser.tabsPerPane);
+    fixture.write("config.toml", "[browser]\ntabs_per_pane = false\n");
+    TEST_CHECK(service.reload() && !service.settings().browser.tabsPerPane);
+    const std::array on{luciole::OverrideEdit{Preference::TabsPerPane, true}};
+    TEST_CHECK(service.saveOverrides(on) == luciole::AtomicWriteState::Durable);
+    luciole::ConfigService restored(fixture.paths());
+    TEST_CHECK(restored.reload() && restored.settings().browser.tabsPerPane);
+    const std::array reset{luciole::OverrideEdit{Preference::TabsPerPane, std::nullopt}};
+    TEST_CHECK(restored.saveOverrides(reset) == luciole::AtomicWriteState::Durable);
+    TEST_CHECK(restored.reload() && !restored.settings().browser.tabsPerPane);
+    fixture.write("config.toml", "[browser]\ntabs_per_pane = 'false'\n");
+    TEST_CHECK(!restored.reload() && !restored.settings().browser.tabsPerPane);
+  }
   void testAlwaysShowFullPathPreference() {
     Fixture fixture;
     luciole::ConfigService service(fixture.paths());
@@ -2097,6 +2114,7 @@ int main() {
     testDropAction();
     testBackupPreference();
     testNewTabPreference();
+    testTabsPerPane();
     testAlwaysShowFullPathPreference();
     testSingleClickLocationEditPreference();
     testDeletionConfirmationPreference();

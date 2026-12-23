@@ -32,6 +32,7 @@ namespace luciole {
     bool confirmDriveRemoval = true;
     bool showPermanentDeletion = false;
     bool switchToNewTab = true;
+    bool tabsPerPane = true;
     bool restoreLastWindow = false;
     bool singleWindow = false;
     ViewMode viewMode = ViewMode::List;
@@ -121,6 +122,7 @@ namespace luciole {
     ConfirmDriveRemoval,
     ShowPermanentDeletion,
     SwitchToNewTab,
+    TabsPerPane,
     RestoreLastWindow,
     SingleWindow,
     ShowHidden,
@@ -253,6 +255,7 @@ namespace luciole {
     static constexpr PreferenceKey<bool> ConfirmDriveRemoval{Id::ConfirmDriveRemoval};
     static constexpr PreferenceKey<bool> ShowPermanentDeletion{Id::ShowPermanentDeletion};
     static constexpr PreferenceKey<bool> SwitchToNewTab{Id::SwitchToNewTab};
+    static constexpr PreferenceKey<bool> TabsPerPane{Id::TabsPerPane};
     static constexpr PreferenceKey<bool> RestoreLastWindow{Id::RestoreLastWindow};
     static constexpr PreferenceKey<bool> SingleWindow{Id::SingleWindow};
     static constexpr PreferenceKey<bool> ShowHidden{Id::ShowHidden};

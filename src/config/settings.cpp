@@ -400,6 +400,7 @@ namespace {
           P::ShowPermanentDeletion, "show_permanent_deletion", [](S& s) -> auto& { return s.showPermanentDeletion; }
       ),
       describe(P::SwitchToNewTab, "switch_to_new_tab", [](S& s) -> auto& { return s.switchToNewTab; }),
+      describe(P::TabsPerPane, "tabs_per_pane", [](S& s) -> auto& { return s.tabsPerPane; }),
       describe(P::RestoreLastWindow, "restore_last_window", [](S& s) -> auto& { return s.restoreLastWindow; }),
       describe(P::SingleWindow, "single_window", [](S& s) -> auto& { return s.singleWindow; }),
       describe(P::ShowHidden, "show_hidden", [](S& s) -> auto& { return s.showHidden; }),

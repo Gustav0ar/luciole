@@ -275,6 +275,7 @@ void SettingsDialog::addGeneralPage() {
   addBool(P::BrowseArchives, i18n::tr("settings.browse-archives.label"), i18n::tr("settings.browse-archives.hint"));
   card(i18n::tr("settings.card.tabs-windows"));
   addBool(P::SwitchToNewTab, i18n::tr("settings.switch-new-tab.label"), i18n::tr("settings.switch-new-tab.hint"));
+  addBool(P::TabsPerPane, i18n::tr("settings.tabs-per-pane.label"), i18n::tr("settings.tabs-per-pane.hint"));
   addBool(P::RestoreLastWindow, i18n::tr("settings.restore-tabs.label"), i18n::tr("settings.restore-tabs.hint"));
   addBool(P::SingleWindow, i18n::tr("settings.single-window.label"), i18n::tr("settings.single-window.hint"));
   card(i18n::tr("settings.card.deletion-drives"));
