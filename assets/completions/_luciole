@@ -1,11 +1,17 @@
 #compdef luciole
-_arguments \
+local -A opt_args
+_arguments -S \
   '(- *)'{-h,--help}'[Show help]' \
   '(- *)'{-v,--version}'[Show version]' \
+  '(-)--new-window[Open a fresh window]' \
   '1:command or directory:->first' \
   '*::argument:->arguments'
 
 if [[ $state == first ]]; then
+  if (( ${+opt_args[--new-window]} )); then
+    _files
+    return
+  fi
   _alternative 'commands:command:(completions config)' 'directories:directory:_directories'
   return
 fi

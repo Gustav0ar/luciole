@@ -10,3 +10,8 @@ Categories=System;FileTools;FileManager;
 MimeType=inode/directory;application/zip;application/x-tar;application/x-7z-compressed;application/vnd.rar;application/x-rar;application/x-rar-compressed;application/x-compressed-tar;application/x-bzip2-compressed-tar;application/x-bzip-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;application/gzip;application/x-bzip2;application/x-xz;application/zstd;
 StartupNotify=true
 StartupWMClass=dev.noctalia.luciole
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=luciole --new-window
