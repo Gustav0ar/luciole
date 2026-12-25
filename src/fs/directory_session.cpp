@@ -2719,6 +2719,8 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
         && !churned
         && snapshot.status == DirectoryStatus::Ready
         && sameListing(snapshot.entries, nextEntries)) {
+      // The listing settles every earlier event, so names that came and went need no record.
+      identities.index(snapshot.entries);
       entriesAccessInvalidated = false;
       const auto currentScan = scan;
       lastPublished = now;

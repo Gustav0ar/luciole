@@ -762,6 +762,15 @@ namespace {
     notify("moved", G_FILE_MONITOR_EVENT_MOVED_IN, true);
     TEST_CHECK(entry(session, "moved").id != moved);
 
+    // A file that came and went without changing the listing leaves no trace on a later addition of the same name.
+    notify("transient", G_FILE_MONITOR_EVENT_DELETED, false);
+    fs::create_directory(fixture.path / "transient");
+    session.refresh();
+    ready(pump, session);
+    const auto transient = entry(session, "transient").id;
+    notify("transient", G_FILE_MONITOR_EVENT_CREATED, false);
+    TEST_CHECK(entry(session, "transient").id == transient);
+
     fixture.write("unannounced");
     session.refresh();
     ready(pump, session);
