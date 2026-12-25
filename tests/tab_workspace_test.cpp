@@ -150,6 +150,21 @@ namespace {
     invariant(workspace);
   }
 
+  void sessionChanges() {
+    luciole::TabWorkspace workspace;
+    const auto window = workspace.addWindow();
+    const auto other = workspace.addWindow();
+    std::vector<luciole::WindowId> changes;
+    workspace.setSessionChangedCallback([&](auto id) { changes.push_back(id); });
+    const auto tab = workspace.addTab(window);
+    TEST_CHECK(workspace.select(window, tab) && workspace.focus(window, tab) && workspace.move(tab, window, 1));
+    TEST_CHECK(workspace.resize(window, 0.25F) && changes.size() == 1);
+    const auto pane = workspace.addPane(window);
+    TEST_CHECK(workspace.focus(window, tab) && workspace.swapPanes(tab) && workspace.closePane(window, pane));
+    TEST_CHECK(workspace.move(tab, other, 0) && workspace.close(tab) && workspace.reopen(window));
+    TEST_CHECK((changes == std::vector{window, window, window, window, window, other, other, window}));
+  }
+
   void restorePairedSession() {
     luciole::TabWorkspace workspace;
     const auto window = workspace.addWindow();
@@ -312,6 +327,7 @@ int main() {
     moveBetweenPanes();
     closeEitherPane();
     windowsShareTabLimit();
+    sessionChanges();
     restorePairedSession();
     splitInsideTab();
     changeTabMode();

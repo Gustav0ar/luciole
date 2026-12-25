@@ -125,6 +125,12 @@ std::size_t luciole::TabWorkspace::openTabCount() const {
   return count;
 }
 
+void luciole::TabWorkspace::sessionChanged(WindowId id) const {
+  if (m_sessionChanged) {
+    m_sessionChanged(id);
+  }
+}
+
 luciole::WindowId luciole::TabWorkspace::addWindow() {
   const auto id = ++m_nextWindow;
   m_windows.emplace(id, TabWindow{});
@@ -195,6 +201,7 @@ bool luciole::TabWorkspace::append(WindowId id, TabId tab, bool activate, TabId 
     pane.selected = tab;
     window.active = layout(tab).active;
   }
+  sessionChanged(id);
   return true;
 }
 
@@ -221,7 +228,10 @@ bool luciole::TabWorkspace::select(WindowId id, TabId page) {
   for (auto& pane : found->second.panes) {
     if (std::ranges::contains(pane.tabs, tab)) {
       pane.selected = tab;
-      found->second.active = layout(tab).active;
+      const auto active = layout(tab).active;
+      if (std::exchange(found->second.active, active) != active) {
+        sessionChanged(id);
+      }
       return true;
     }
   }
@@ -240,7 +250,9 @@ bool luciole::TabWorkspace::focus(WindowId id, TabId page) {
   if (auto pair = m_splits.find(tabFor(page)); pair != m_splits.end()) {
     pair->second.active = page;
   }
-  found->second.active = page;
+  if (std::exchange(found->second.active, page) != page) {
+    sessionChanged(id);
+  }
   return true;
 }
 
@@ -261,6 +273,7 @@ bool luciole::TabWorkspace::close(TabId page) {
   auto& window = m_windows.at(*id);
   removeTab(window, *window.paneFor(tab), tab);
   rememberClosed(tab);
+  sessionChanged(*id);
   return true;
 }
 
@@ -289,6 +302,10 @@ bool luciole::TabWorkspace::move(TabId page, WindowId destination, std::size_t i
   auto& dest = to.panes[*pane];
   const bool reorder = &source == &dest;
   if (reorder) {
+    index = std::min(index, dest.tabs.size() - 1);
+    if (dest.tabs[index] == tab) {
+      return true;
+    }
     std::erase(dest.tabs, tab);
   }
   dest.tabs.insert(dest.tabs.begin() + static_cast<std::ptrdiff_t>(std::min(index, dest.tabs.size())), tab);
@@ -297,6 +314,7 @@ bool luciole::TabWorkspace::move(TabId page, WindowId destination, std::size_t i
     removeTab(from, sourceIndex, tab);
     to.active = layout(tab).active;
   }
+  sessionChanged(destination);
   return true;
 }
 
@@ -313,6 +331,7 @@ luciole::TabId luciole::TabWorkspace::addPane(WindowId id) {
     m_splits.emplace(primary, TabLayout{primary, tab, tab});
   }
   found->second.active = tab;
+  sessionChanged(id);
   return tab;
 }
 
@@ -337,6 +356,7 @@ bool luciole::TabWorkspace::closePane(WindowId id, TabId page) {
     m_splits.erase(pane.selected);
     std::ranges::replace(pane.tabs, pane.selected, survivor);
     pane.selected = window.active = survivor;
+    sessionChanged(id);
     return true;
   }
   if (page == window.panes[0].selected) {
@@ -350,6 +370,7 @@ bool luciole::TabWorkspace::closePane(WindowId id, TabId page) {
   rememberClosed(page);
   window.panes[1] = {};
   window.active = window.panes[0].selected;
+  sessionChanged(id);
   return true;
 }
 
@@ -366,6 +387,7 @@ bool luciole::TabWorkspace::swapPanes(TabId page) {
   } else {
     return false;
   }
+  sessionChanged(*id);
   return true;
 }
 

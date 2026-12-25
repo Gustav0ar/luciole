@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <format>
 #include <glib.h>
 #include <sstream>
@@ -18,6 +19,8 @@ namespace {
   constexpr std::size_t kMaxWindows = 16;
   constexpr std::size_t kMaxTabs = 64;
   constexpr std::size_t kMaxUriBytes = 64 * 1024;
+  // Leave time to commit the final window within the one-second Wayland disconnect drain.
+  constexpr std::chrono::milliseconds kSessionLockTimeout{800};
 
   std::optional<std::string> uriProblem(const std::string& uri) {
     if (uri.size() > kMaxUriBytes || uri.contains('\0')) {
@@ -484,7 +487,8 @@ luciole::AtomicWriteState luciole::StateStore::save(SessionState proposed, Secti
   }
   SessionState candidate;
   const auto result = updateTextFileAtomic(
-      m_path, [&](const std::optional<std::string>& text) -> std::expected<std::optional<std::string>, std::string> {
+      m_path,
+      [&](const std::optional<std::string>& text) -> std::expected<std::optional<std::string>, std::string> {
         auto current = parseState(text, m_path);
         if (!current) {
           m_issues = std::move(current.error());
@@ -527,7 +531,8 @@ luciole::AtomicWriteState luciole::StateStore::save(SessionState proposed, Secti
           return std::nullopt;
         }
         return formatState(candidate);
-      }
+      },
+      section == Section::Windows ? kSessionLockTimeout : kAtomicFileLockTimeout
   );
   if (result.state != AtomicWriteState::NotCommitted) {
     m_state = std::move(candidate);

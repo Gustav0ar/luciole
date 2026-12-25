@@ -1,5 +1,6 @@
 #include "browser/places.h"
 
+#include "core/timer_manager.h"
 #include "fs/background_job.h"
 #include "fs/directory_watch.h"
 #include "fs/gio_ptr.h"
@@ -7,12 +8,16 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <deque>
 #include <glib.h>
 #include <unordered_set>
 #include <utility>
 
 namespace {
+  constexpr std::chrono::seconds kSessionRetryDelay{22};
+  constexpr std::chrono::seconds kMaxSessionRetryDelay{300};
+
   std::string pinLabel(const std::string& input) {
     const luciole::GString valid(g_utf8_make_valid(input.data(), static_cast<gssize>(input.size())));
     std::string label(valid.get());
@@ -93,7 +98,7 @@ struct luciole::PinService::State : std::enable_shared_from_this<State> {
     std::vector<Bookmark> bookmarks;
     std::vector<std::size_t> separators;
     std::vector<std::string> separatorHeadings;
-    std::vector<SavedWindow> windows;
+    std::optional<std::vector<SavedWindow>> windows;
     std::vector<UserPlace> places;
     std::string error;
     std::vector<std::filesystem::path> watchPaths;
@@ -112,6 +117,7 @@ struct luciole::PinService::State : std::enable_shared_from_this<State> {
       : store(std::move(path)), shared(sharedPath, legacyPath), sharedPath(std::move(sharedPath)),
         legacyPath(std::move(legacyPath)) {}
   StateStore store; // Accessed only by serial worker tasks.
+  bool storeLoaded = false;
   SharedBookmarks shared;
   std::filesystem::path sharedPath;
   std::filesystem::path legacyPath;
@@ -123,18 +129,22 @@ struct luciole::PinService::State : std::enable_shared_from_this<State> {
   std::vector<Bookmark> bookmarks;
   std::vector<std::size_t> separators;
   std::vector<std::string> separatorHeadings; // One per separator; empty for a plain line.
-  std::vector<SavedWindow> windows;
+  std::optional<std::vector<SavedWindow>> windows;
   std::vector<UserPlace> places;
   std::string error;
   std::string sessionError;
+  Timer sessionRetry;
+  std::chrono::seconds retryDelay = kSessionRetryDelay;
   std::deque<Work> queue;
   std::function<void()> changed;
   bool ready = false;
-  bool busy = false;
+  enum class Task : unsigned char { Idle, Places, Session };
+  Task task = Task::Idle;
   bool pinBusy = false;
 
   void stop() {
     active = false;
+    sessionRetry.stop();
     changed = {};
     watches.clear();
     if (reloadSource != 0) {
@@ -192,7 +202,7 @@ struct luciole::PinService::State : std::enable_shared_from_this<State> {
     );
   }
   void requestReload() {
-    if (busy) {
+    if (task != Task::Idle) {
       reloadPending = true;
     } else {
       run(std::nullopt);
@@ -309,34 +319,54 @@ struct luciole::PinService::State : std::enable_shared_from_this<State> {
     }
   }
   void
-  run(std::optional<std::vector<Bookmark>> proposed, std::optional<std::vector<SavedWindow>> proposedWindows = {},
-      std::optional<std::vector<std::size_t>> proposedSeparators = {},
+  run(std::optional<std::vector<Bookmark>> proposed, std::optional<std::vector<std::size_t>> proposedSeparators = {},
       std::optional<std::vector<std::string>> proposedHeadings = {}) {
     queue.push_back(
         {.bookmarks = std::move(proposed),
          .separators = proposedSeparators ? std::move(*proposedSeparators) : separators,
          .separatorHeadings = proposedHeadings ? std::move(*proposedHeadings) : separatorHeadings,
-         .windows = std::move(proposedWindows),
+         .windows = std::nullopt,
          .expected = bookmarks,
          .expectedSeparators = separators,
          .expectedHeadings = separatorHeadings}
     );
     startNext();
   }
+  static bool isSession(const Work& work) { return work.windows.has_value(); }
+  void sessionFinished(Result& result) {
+    sessionError = std::move(result.error);
+    if (sessionError.empty()) {
+      windows = std::move(result.windows);
+      retryDelay = kSessionRetryDelay;
+      reloadPending |= !ready;
+    } else if (active && result.windows && std::ranges::none_of(queue, isSession)) {
+      // Retry the failed snapshot, including an explicit clear, independently of UI error notifications.
+      sessionRetry.start(retryDelay, [this, failed = std::move(result.windows)] mutable {
+        queue.emplace_back().windows = std::move(failed);
+        startNext();
+      });
+      retryDelay = std::min(retryDelay * 2, kMaxSessionRetryDelay);
+    }
+  }
   void startNext() {
-    if (busy || queue.empty()) {
+    if (task != Task::Idle) {
       return;
     }
-    busy = true;
+    // Compare only after earlier writes finish. A close can undo a change still being written.
+    // A failed read tells us nothing about whether there are tabs to clear.
+    if (windows && !queue.empty() && queue.front().windows == windows && sessionError.empty()) {
+      queue.pop_front();
+    }
+    if (queue.empty()) {
+      return;
+    }
     auto work = std::move(queue.front());
     queue.pop_front();
     const bool pinWrite = work.bookmarks.has_value();
-    const bool sessionWrite = work.windows.has_value();
+    const bool sessionWrite = isSession(work);
+    task = sessionWrite ? Task::Session : Task::Places;
     if (pinWrite) {
       error.clear();
-    }
-    if (sessionWrite) {
-      sessionError.clear();
     }
     runJob<Result>(
         [owner = shared_from_this(), proposed = std::move(work.bookmarks), proposedWindows = std::move(work.windows),
@@ -350,20 +380,30 @@ struct luciole::PinService::State : std::enable_shared_from_this<State> {
           auto& store = owner->store;
           auto& shared = owner->shared;
           try {
-            result.places = configuredUserPlaces();
             if (proposedWindows) {
-              store.saveWindows(*proposedWindows);
+              result.windows = std::move(proposedWindows);
+              if (!owner->storeLoaded && !store.load()) {
+                result.error = store.issues().front().format();
+                return result;
+              }
+              owner->storeLoaded = true;
+              const auto saved = store.saveWindows(*result.windows);
               if (!store.issues().empty()) {
                 result.error = store.issues().front().format();
               }
-              result.windows = store.state().windows;
-              result.ready = true;
+              // Keep the failure visible and refresh the baseline for the next attempt.
+              if (saved == AtomicWriteState::NotCommitted) {
+                owner->storeLoaded = store.load();
+              }
               return result;
             }
+            result.places = configuredUserPlaces();
             if (!store.load()) {
+              owner->storeLoaded = false;
               result.error = store.issues().front().format();
               return result;
             }
+            owner->storeLoaded = true;
             result.windows = store.state().windows;
             if (!shared.load()) {
               result.error = shared.error();
@@ -432,7 +472,7 @@ struct luciole::PinService::State : std::enable_shared_from_this<State> {
               if (saved == AtomicWriteState::NotCommitted) {
                 // The shared commit stands even if the separate local layout could not be saved.
                 result.error = store.issues().front().format();
-                store.load();
+                owner->storeLoaded = store.load();
                 const auto stored = layout(store.state(), result.places);
                 result.bookmarks = combine(stored, shared.bookmarks(), result.places);
                 result.separators = store.state().placeSeparators;
@@ -446,6 +486,7 @@ struct luciole::PinService::State : std::enable_shared_from_this<State> {
                   result.error = store.issues().front().format();
                 }
               }
+              result.windows = store.state().windows;
             }
           } catch (const std::exception& error) {
             result.error = error.what();
@@ -458,40 +499,41 @@ struct luciole::PinService::State : std::enable_shared_from_this<State> {
             failed.error = loaded.error().message;
             loaded = std::move(failed);
           }
-          owner->busy = false;
+          owner->task = Task::Idle;
           if (pinWrite) {
             owner->pinBusy = false;
           }
-          owner->ready = loaded->ready;
-          owner->bookmarks = std::move(loaded->bookmarks);
-          if (!sessionWrite) {
+          const bool changed = !sessionWrite || owner->sessionError != loaded->error;
+          if (sessionWrite) {
+            owner->sessionFinished(*loaded);
+          } else {
+            owner->windows = std::move(loaded->windows);
+            owner->ready = loaded->ready;
+            owner->bookmarks = std::move(loaded->bookmarks);
             owner->separators = std::move(loaded->separators);
             owner->separatorHeadings = std::move(loaded->separatorHeadings);
-          }
-          owner->windows = std::move(loaded->windows);
-          owner->places = std::move(loaded->places);
-          if (sessionWrite) {
-            owner->sessionError = std::move(loaded->error);
-          } else {
+            owner->places = std::move(loaded->places);
             owner->error = std::move(loaded->error);
-          }
-          if (owner->active) {
-            if (!sessionWrite && loaded->ready && owner->resolvedPaths != loaded->watchPaths) {
+            if (loaded->ready && owner->resolvedPaths != loaded->watchPaths) {
               owner->resolvedPaths = std::move(loaded->watchPaths);
               // Re-read after attaching new target watches to cover the read-to-watch handoff.
               owner->reloadPending = true;
             }
             owner->watch();
-            if (owner->reloadPending) {
-              owner->reloadPending = false;
-              owner->run(std::nullopt);
-            }
+          }
+          if (owner->active && owner->reloadPending) {
+            owner->reloadPending = false;
+            owner->run(std::nullopt);
           }
           owner->startNext();
-          owner->notify();
+          if (changed) {
+            owner->notify();
+          }
         }
     );
-    notify();
+    if (!sessionWrite) {
+      notify();
+    }
   }
 };
 
@@ -505,7 +547,8 @@ luciole::PinService::~PinService() { m_state->stop(); }
 void luciole::PinService::setChangedCallback(std::function<void()> callback) { m_state->changed = std::move(callback); }
 void luciole::PinService::reload() { m_state->requestReload(); }
 bool luciole::PinService::editable() const { return m_state->ready && !m_state->pinBusy; }
-bool luciole::PinService::busy() const { return m_state->busy; }
+bool luciole::PinService::busy() const { return m_state->pinBusy || m_state->task == State::Task::Places; }
+bool luciole::PinService::pending() const { return m_state->task != State::Task::Idle || !m_state->queue.empty(); }
 const std::vector<luciole::Bookmark>& luciole::PinService::bookmarks() const { return m_state->bookmarks; }
 const std::vector<luciole::UserPlace>& luciole::PinService::userPlaces() const { return m_state->places; }
 const std::string& luciole::PinService::error() const { return m_state->error; }
@@ -543,7 +586,7 @@ bool luciole::PinService::save(
     // then refer to the new list while Places still shows the old one.
     const bool separatorsOnly = bookmarks == m_state->bookmarks;
     m_state->pinBusy = true;
-    m_state->run(std::move(bookmarks), std::nullopt, separators, headings);
+    m_state->run(std::move(bookmarks), separators, headings);
     if (separatorsOnly) {
       m_state->separators = std::move(separators);
       m_state->separatorHeadings = std::move(headings);
@@ -603,12 +646,30 @@ bool luciole::PinService::moveSeparatorTo(std::size_t before, std::size_t target
   }
   return save(m_state->bookmarks, std::move(separators), std::move(headings));
 }
-bool luciole::PinService::saveWindows(std::vector<SavedWindow> windows) {
-  if (!m_state->ready) {
-    return false;
+void luciole::PinService::saveWindows(std::vector<SavedWindow> windows) {
+  // Only the newest snapshot needs to follow an in-flight write or the initial load.
+  m_state->sessionRetry.stop();
+  auto& queue = m_state->queue;
+  std::erase_if(queue, State::isSession);
+  queue.emplace_back().windows = std::move(windows);
+  m_state->startNext();
+}
+void luciole::PinService::finishPendingWrites() {
+  m_state->stop();
+  if (!pending()) {
+    return;
   }
-  m_state->run(std::nullopt, std::move(windows));
-  return true;
+  // GIO posts completions to the calling context. Bound the wait if the state directory is unavailable.
+  auto* context = g_main_context_get_thread_default();
+  auto* deadline = g_timeout_source_new(1000);
+  g_source_set_priority(deadline, G_PRIORITY_HIGH);
+  g_source_set_callback(deadline, [](gpointer) { return G_SOURCE_REMOVE; }, nullptr, nullptr);
+  g_source_attach(deadline, context);
+  while (pending() && !g_source_is_destroyed(deadline)) {
+    g_main_context_iteration(context, TRUE);
+  }
+  g_source_destroy(deadline);
+  g_source_unref(deadline);
 }
 bool luciole::PinService::add(std::vector<Bookmark> bookmarks, std::size_t before, bool belowSeparator) {
   if (!editable() || std::ranges::any_of(bookmarks, [](const auto& bookmark) {

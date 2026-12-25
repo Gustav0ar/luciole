@@ -77,6 +77,15 @@ namespace {
   constexpr float kTabEdgeStep = 14.0F;
   // The pointer rests this long near an end before the bar scrolls, so clicking an outer tab does not move it away.
   constexpr std::chrono::milliseconds kTabHoverDwellDelay{300};
+  constexpr std::chrono::seconds kSessionQuietPeriod{22};
+  constexpr std::chrono::seconds kSessionMaxDelay{60};
+
+  struct ScopedFlag {
+    bool& value;
+    bool previous;
+    ScopedFlag(bool& target, bool next) : value(target), previous(std::exchange(target, next)) {}
+    ~ScopedFlag() { value = previous; }
+  };
 
   Button::ButtonPalette tabPalette(bool inactive) {
     auto palette = Button::defaultPalette(ButtonVariant::Ghost);
@@ -96,17 +105,29 @@ namespace {
 
 WorkspaceApplication::WorkspaceApplication(
     WaylandConnection& connection, RenderContext& renderer, TextInputService& input,
-    luciole::WaylandTextClipboard& clipboard, luciole::BrowserSettings settings
+    luciole::WaylandTextClipboard& clipboard, luciole::BrowserSettings settings, luciole::StartupMode mode
 )
     : m_connection(connection), m_renderer(renderer), m_input(input), m_clipboard(clipboard),
       m_defaults(std::move(settings)), m_palette(m_defaults.colorScheme),
       m_preferences(luciole::ConfigPaths::fromEnvironment()), m_pins(luciole::StateStore::pathFromEnvironment()),
       m_folderViews(luciole::FolderViewStore::pathFromEnvironment(), m_defaults.rememberFolderViews) {
   m_model.setTabsPerPane(m_defaults.tabsPerPane);
-  m_preferences.setChangedCallback([this](const std::string& error) {
+  m_preferences.setChangedCallback([this, mode](const std::string& error) {
     if (m_preferences.settings()) {
+      const bool wasRestoring = m_defaults.restoreLastWindow;
       m_defaults = m_preferences.settings()->browser;
       m_model.setTabsPerPane(m_defaults.tabsPerPane);
+      if (mode != luciole::StartupMode::FileChooserService && wasRestoring != m_defaults.restoreLastWindow) {
+        cancelSessionSave();
+        m_preserveSaved = false;
+        if (m_defaults.restoreLastWindow) {
+          // Supersede any pending clear from when restoration was disabled.
+          saveWindow(browsingWindow());
+        } else {
+          m_restoreWindow.reset();
+          m_pins.saveWindows({});
+        }
+      }
       luciole::setActiveKeybinds(m_defaults.keybinds);
       // Strip tooltips embed shortcut labels; clear the cache so rebuildStrip regenerates them.
       for (auto& [id, host] : m_hosts) {
@@ -188,12 +209,6 @@ WorkspaceApplication::WorkspaceApplication(
     }
   });
   m_pins.setChangedCallback([this] {
-    if (m_pendingWindows && m_pins.editable()) {
-      auto windows = std::exchange(m_pendingWindows, std::nullopt);
-      if (!m_pins.saveWindows(*windows)) {
-        m_pendingWindows = std::move(*windows);
-      }
-    }
     for (auto& [id, page] : m_pages) {
       (void)id;
       page->placesChanged();
@@ -230,11 +245,21 @@ WorkspaceApplication::WorkspaceApplication(
       page->thumbnailsChanged();
     }
   });
-  luciole::StateStore state(luciole::StateStore::pathFromEnvironment());
-  if (state.load()) {
-    m_savedWindows = state.state().windows;
-  }
   m_pins.reload();
+  if (mode != luciole::StartupMode::FileChooserService) {
+    m_model.setSessionChangedCallback([this](auto window) { sessionChanged(window); });
+    if (m_defaults.restoreLastWindow) {
+      luciole::StateStore state(luciole::StateStore::pathFromEnvironment());
+      const bool loaded = state.load();
+      if (loaded && !state.state().windows.empty()) {
+        m_restoreWindow = state.state().windows.back();
+      }
+      // A failed read must not let a fallback Home window overwrite a recoverable session.
+      m_preserveSaved = !loaded || m_restoreWindow.has_value();
+    } else {
+      m_pins.saveWindows({});
+    }
+  }
 }
 
 SharedTextureCache& WorkspaceApplication::imageTextures() { return m_icons.textures(); }
@@ -277,6 +302,7 @@ void WorkspaceApplication::open(const luciole::InstanceRequest& request) {
   }
   auto& host = *m_hosts.at(window);
   luciole::TabId first = 0;
+  const ScopedFlag suppress(m_suppressSession, m_preserveSaved);
   if (request.locations.empty()) {
     if (restoreLastWindow(window)) {
       first = m_model.windows().at(window).active;
@@ -328,6 +354,7 @@ void WorkspaceApplication::show(const luciole::FileManagerRequest& request) {
   if (!window) {
     throw std::runtime_error(m_pages.size() >= pageLimit ? kNoPageForWindow : kNoTabForWindow);
   }
+  const ScopedFlag suppress(m_suppressSession, m_preserveSaved);
   luciole::TabId first = 0;
   for (auto& [folder, items] : groups) {
     const auto tab = newTab(window, folder, items.empty() ? PageSource::Launch : PageSource::Folder);
@@ -456,12 +483,26 @@ bool WorkspaceApplication::updateIconColorScheme() {
 }
 
 bool WorkspaceApplication::running() {
+  const bool quitting = g_stopRequested != 0;
+  bool savedFinal = false;
   bool live = false;
   for (auto& [id, host] : m_hosts) {
-    if (g_stopRequested && host->surface.isRunning()) {
+    if (quitting && host->surface.isRunning()) {
       host->surface.close();
     }
     if (!host->surface.isRunning() && !host->closed) {
+      if (!host->chooser && !savedFinal) {
+        // Several close events and a quit signal may arrive together. Choose before removing any pages.
+        const auto surviving = browsingWindow();
+        if (quitting || !surviving) {
+          saveFinalSession(browsingWindow(true));
+          savedFinal = true;
+        } else if (m_defaults.restoreLastWindow && !m_preserveSaved) {
+          m_restoreWindow = savedWindow(id);
+          cancelSessionSave();
+          saveWindow(surviving);
+        }
+      }
       host->closed = true;
       if (host->tooltip) {
         host->tooltip->dismiss();
@@ -472,16 +513,6 @@ bool WorkspaceApplication::running() {
       }
       // Leave the workspace before the pages close their dialogs, so a job that applies changes keeps running.
       if (auto found = m_model.windows().find(id); found != m_model.windows().end()) {
-        // A chooser window never replaces the saved browsing session.
-        if (!host->chooser) {
-          if (m_defaults.restoreLastWindow) {
-            if (auto saved = savedWindow(id)) {
-              saveWindows({std::move(*saved)});
-            }
-          } else {
-            saveWindows({});
-          }
-        }
         const auto panes = found->second.panes;
         for (const auto& pane : panes) {
           for (auto tab : pane.tabs) {
@@ -507,7 +538,7 @@ bool WorkspaceApplication::running() {
     m_hub.shutdown();
   }
   m_hub.update(m_focused);
-  bool busy = (live ? m_hub.busy() : m_hub.shutdownPending()) || m_thumbnails.clearing() || m_pins.busy();
+  bool busy = (live ? m_hub.busy() : m_hub.shutdownPending()) || m_thumbnails.clearing() || m_pins.pending();
   for (const auto& [id, host] : m_hosts) {
     (void)id;
     busy |= host->surface.modalReplyPending();
@@ -1047,10 +1078,13 @@ luciole::WindowId WorkspaceApplication::createNativeWindow(std::unique_ptr<FileC
   return id;
 }
 
-luciole::WindowId WorkspaceApplication::browsingWindow() const {
+luciole::WindowId WorkspaceApplication::browsingWindow(bool includeClosing) const {
   luciole::WindowId first = 0;
   for (const auto& [id, host] : m_hosts) {
-    if (host->closed || host->chooser || !host->surface.isRunning() || !m_model.windows().contains(id)) {
+    if (host->closed
+        || host->chooser
+        || (!includeClosing && !host->surface.isRunning())
+        || !m_model.windows().contains(id)) {
       continue;
     }
     if (id == m_focused) {
@@ -1181,6 +1215,16 @@ luciole::TabId WorkspaceApplication::createPage(
   if (source == PageSource::Duplicate) {
     page->duplicateFrom(*m_pages.at(previous));
   }
+  if (!host.chooser) {
+    page->setLocationChangedCallback(
+        [this, id] {
+          if (const auto owner = m_model.owner(id)) {
+            sessionChanged(*owner);
+          }
+        },
+        std::move(location)
+    );
+  }
   m_pages.emplace(id, std::move(page));
   host.surface.requestLayout();
   return id;
@@ -1255,9 +1299,6 @@ void WorkspaceApplication::execute(
     break;
   }
   case WorkspaceCommand::Close:
-    if (m_model.windows().at(window).tabCount() == 1) {
-      saveWindows({});
-    }
     m_model.close(tab);
     break;
   case WorkspaceCommand::Reopen:
@@ -1327,9 +1368,6 @@ void WorkspaceApplication::execute(
         std::erase(host.mounted, id);
       }
       if (m_model.move(tab, destinationWindow, m_model.windows().at(destinationWindow).activePane().tabs.size())) {
-        if (!m_model.windows().at(window).active) {
-          saveWindows({});
-        }
         auto& target = *m_hosts.at(destinationWindow);
         for (auto id : pages) {
           m_pages.at(id)->rebind(target.surface, target.dispatcher);
@@ -1404,7 +1442,7 @@ std::optional<luciole::SavedWindow> WorkspaceApplication::savedWindow(luciole::W
   for (const auto& pane : view.panes) {
     for (const auto tab : pane.tabs) {
       const auto layout = m_model.layout(tab);
-      const auto location = m_pages.at(layout.primary)->location();
+      const auto& location = m_pages.at(layout.primary)->sessionLocation();
       if (!location) {
         return std::nullopt;
       }
@@ -1429,8 +1467,15 @@ std::optional<luciole::SavedWindow> WorkspaceApplication::savedWindow(luciole::W
   return saved;
 }
 
-bool WorkspaceApplication::restoreWindow(luciole::WindowId window, const luciole::SavedWindow& saved) {
+bool WorkspaceApplication::restoreLastWindow(luciole::WindowId window) {
+  if (!m_defaults.restoreLastWindow || !m_restoreWindow) {
+    return false;
+  }
+  const auto& saved = *m_restoreWindow;
   const auto tabs = m_model.restore(window, saved, pageLimit - m_pages.size());
+  if (tabs.empty()) {
+    return false;
+  }
   for (std::size_t i = 0; i < tabs.size(); ++i) {
     const auto& entry = saved.tabs[i];
     createPage(window, tabs[i].primary, entry.primary, 0, PageSource::Folder);
@@ -1438,26 +1483,70 @@ bool WorkspaceApplication::restoreWindow(luciole::WindowId window, const luciole
       createPage(window, tabs[i].secondary, entry.secondary, 0, PageSource::Folder);
     }
   }
-  return !tabs.empty();
-}
-
-bool WorkspaceApplication::restoreLastWindow(luciole::WindowId window) {
-  if (!m_defaults.restoreLastWindow || m_savedWindows.empty()) {
-    return false;
-  }
-  const auto saved = m_savedWindows.back();
-  if (!restoreWindow(window, saved)) {
-    return false;
-  }
-  saveWindows({});
+  // Consume only the in-memory copy so the disk snapshot survives crashes until replaced.
+  m_preserveSaved = false;
+  m_restoreWindow.reset();
   return true;
 }
 
-void WorkspaceApplication::saveWindows(std::vector<luciole::SavedWindow> windows) {
-  m_savedWindows = windows;
-  if (!m_pins.saveWindows(windows)) {
-    m_pendingWindows = std::move(windows);
+void WorkspaceApplication::sessionChanged(luciole::WindowId window) {
+  if (m_suppressSession || !m_defaults.restoreLastWindow || !window) {
+    return;
   }
+  const auto& host = *m_hosts.at(window);
+  if (host.closed || host.chooser || (m_preserveSaved && !m_model.windows().at(window).active)) {
+    return;
+  }
+  if (m_preserveSaved) {
+    m_preserveSaved = false;
+    m_restoreWindow.reset();
+  }
+  using namespace std::chrono_literals;
+  const auto now = std::chrono::steady_clock::now();
+  if (!m_dirtyWindow) {
+    m_sessionDeadline = now + kSessionMaxDelay;
+  }
+  m_dirtyWindow = window;
+  const auto due = std::min(now + kSessionQuietPeriod, m_sessionDeadline);
+  const auto delay = std::max(0ms, std::chrono::ceil<std::chrono::milliseconds>(due - now));
+  m_sessionTimer.start(delay, [this] {
+    const auto target = std::exchange(m_dirtyWindow, 0);
+    if (m_defaults.restoreLastWindow) {
+      saveWindow(target);
+    }
+  });
+}
+
+void WorkspaceApplication::saveWindow(luciole::WindowId window) {
+  if (auto saved = savedWindow(window)) {
+    std::vector<luciole::SavedWindow> windows;
+    windows.push_back(std::move(*saved));
+    m_pins.saveWindows(std::move(windows));
+  }
+}
+
+void WorkspaceApplication::cancelSessionSave() {
+  m_sessionTimer.stop();
+  m_dirtyWindow = 0;
+}
+
+void WorkspaceApplication::saveFinalSession(luciole::WindowId window) {
+  cancelSessionSave();
+  if (!window || m_preserveSaved) {
+    return;
+  }
+  if (!m_defaults.restoreLastWindow || !m_model.windows().at(window).active) {
+    m_restoreWindow.reset();
+    m_pins.saveWindows({});
+  } else {
+    saveWindow(window);
+  }
+}
+
+void WorkspaceApplication::displayLost() {
+  m_preferences.setChangedCallback({});
+  saveFinalSession(browsingWindow(true));
+  m_pins.finishPendingWrites();
 }
 
 bool WorkspaceApplication::resizeBorderPointer(Host& host, BrowserPage& active, const PointerEvent& event) {

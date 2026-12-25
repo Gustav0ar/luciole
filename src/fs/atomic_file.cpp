@@ -2,8 +2,10 @@
 
 #include "fs/posix_fd.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <fcntl.h>
@@ -13,6 +15,7 @@
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <system_error>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 
@@ -222,8 +225,9 @@ namespace {
   }
 } // namespace
 
-luciole::AtomicWriteResult
-luciole::updateTextFileAtomic(const std::filesystem::path& path, const AtomicTransform& transform) {
+luciole::AtomicWriteResult luciole::updateTextFileAtomic(
+    const std::filesystem::path& path, const AtomicTransform& transform, std::chrono::milliseconds lockTimeout
+) {
   if (!path.is_absolute()
       || path.native().contains('\0')
       || path.filename().empty()
@@ -251,7 +255,19 @@ luciole::updateTextFileAtomic(const std::filesystem::path& path, const AtomicTra
       || lockInfo.st_uid != ::geteuid()) {
     return {.error = "private file lock must be an owned regular file with no links"};
   }
-  if (::flock(lock.fd, LOCK_EX | LOCK_NB) < 0) {
+  // Cooperating I/O workers (e.g. browser and file chooser) share one lock; wait briefly before failing.
+  int locked = ::flock(lock.fd, LOCK_EX | LOCK_NB);
+  if (locked < 0 && errno == EWOULDBLOCK) {
+    using namespace std::chrono_literals;
+    const auto deadline = std::chrono::steady_clock::now() + lockTimeout;
+    auto delay = 5ms;
+    do {
+      std::this_thread::sleep_until(std::min(deadline, std::chrono::steady_clock::now() + delay));
+      delay = std::min(delay * 2, 40ms);
+      locked = ::flock(lock.fd, LOCK_EX | LOCK_NB);
+    } while (locked < 0 && errno == EWOULDBLOCK && std::chrono::steady_clock::now() < deadline);
+  }
+  if (locked < 0) {
     return {.error = failure("private file is busy; retry later")};
   }
   if (::fchmod(lock.fd, 0600) < 0) {

@@ -166,6 +166,7 @@ BrowserPage::BrowserPage(
   m_fileKeys.setTypingMode(settings.typingMode);
   m_browser.setSearchRecursive(settings.typingMode != luciole::TypingMode::Filter);
   m_browser.setChangedCallback([this] {
+    reportLocation();
     m_browserDirty = true;
     if (const auto& snapshot = m_browser.model().snapshot(); snapshot.status == luciole::DirectoryStatus::Ready) {
       luciole::startupListingReady(snapshot.entries.size());
@@ -178,6 +179,7 @@ BrowserPage::BrowserPage(
   });
   m_miller.defaultWidth = settings.millerColumnWidth;
   m_miller.setChangedCallback([this] {
+    reportLocation();
     m_browserDirty = true;
     m_surface->requestUpdate();
   });
@@ -603,6 +605,40 @@ luciole::BrowserSettings BrowserPage::options() const {
   value.showHidden = browser().model().filter().showHidden;
   value.showBackups = browser().model().filter().showBackups;
   return value;
+}
+
+const std::optional<luciole::Location>& BrowserPage::sessionLocation() const {
+  const auto& current = locationBrowser().model().snapshot().location;
+  return current ? current : m_reportedLocation;
+}
+
+void BrowserPage::setLocationChangedCallback(
+    std::function<void()> callback, std::optional<luciole::Location> requested
+) {
+  m_reportedLocation = location();
+  m_launchPending = !m_reportedLocation;
+  if (m_launchPending) {
+    m_reportedLocation = std::move(requested);
+  }
+  m_locationChanged = std::move(callback);
+}
+
+void BrowserPage::reportLocation() {
+  if (!m_locationChanged) {
+    return;
+  }
+  const auto& current = locationBrowser().model().snapshot().location;
+  if (!current) {
+    return;
+  }
+  // The folder a launch resolves to, such as the parent of an archive, is not a change.
+  const bool launched = std::exchange(m_launchPending, false);
+  if (current != m_reportedLocation) {
+    m_reportedLocation = current;
+    if (!launched) {
+      m_locationChanged();
+    }
+  }
 }
 
 std::optional<luciole::Location> BrowserPage::location() const { return locationBrowser().model().snapshot().location; }
@@ -3074,7 +3110,7 @@ void BrowserPage::prepareFrame(bool, bool layout) {
   }
   // Settings may change the view mode or restart columns, which the steps below apply in this same frame.
   m_settingsController.onFrame();
-  if (std::exchange(m_restartMiller, false) && m_miller.enabled()) {
+  if (std::exchange(m_restartMiller, false) && m_viewMode == luciole::ViewMode::Miller && m_miller.enabled()) {
     m_renameController.commitOrCancelInline();
     m_browser.duplicateFrom(m_miller.active());
     m_miller.clear();
@@ -3091,6 +3127,7 @@ void BrowserPage::prepareFrame(bool, bool layout) {
     m_browser.duplicateFrom(m_miller.active());
     m_browser.setDefaultViewMode(m_viewMode);
     m_miller.clear();
+    reportLocation();
     m_list = m_regularList;
     m_millerFocusPending = true;
   }

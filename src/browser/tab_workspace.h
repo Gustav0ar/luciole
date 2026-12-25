@@ -1,8 +1,10 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace luciole {
@@ -45,6 +47,8 @@ namespace luciole {
     TabLayout layout(TabId page) const;
     TabLayout visible(const TabWindow& window) const;
     std::size_t openTabCount() const;
+    // Reports changes to restorable layout, including the destination of a tab move.
+    void setSessionChangedCallback(std::function<void(WindowId)> callback) { m_sessionChanged = std::move(callback); }
     WindowId addWindow();
     // Allocate the whole session before opening folders. Results follow the saved tab order.
     std::vector<TabLayout> restore(WindowId id, const SavedWindow& saved, std::size_t availablePages);
@@ -67,11 +71,13 @@ namespace luciole {
     std::optional<TabId> other(WindowId id) const;
 
   private:
+    void sessionChanged(WindowId id) const;
     void removeTab(TabWindow& window, std::size_t index, TabId tab) const;
     void combine(TabWindow& window);
     void separate(TabWindow& window);
     bool append(WindowId id, TabId tab, bool activate, TabId source);
     void rememberClosed(TabId tab);
+    std::function<void(WindowId)> m_sessionChanged;
     std::map<WindowId, TabWindow> m_windows;
     // Only split tabs need extra state. The original tab ID survives swaps, moves and reopening.
     std::map<TabId, TabLayout> m_splits;
