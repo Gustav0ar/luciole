@@ -1,10 +1,13 @@
 #pragma once
 
 #include "browser/places.h"
+#include "core/timer_manager.h"
 #include "fs/drive_monitor.h"
 #include "fs/transfer_types.h"
 #include "ui/controls/button.h"
 #include "ui/controls/scroll_view.h"
+
+#include <chrono>
 
 class Box;
 class ProgressBar;
@@ -19,7 +22,10 @@ namespace luciole {
 
   class PlacesSidebar final : public Flex {
   public:
-    PlacesSidebar(PinService& pins, DriveMonitor& drives);
+    // Local drive bars are re-queried every `usageInterval` while the sidebar is shown.
+    PlacesSidebar(
+        PinService& pins, DriveMonitor& drives, std::chrono::milliseconds usageInterval = std::chrono::seconds(5)
+    );
     void setTreeEnabled(bool enabled);
     void setShowHidden(bool showHidden);
     void setShowDrives(bool showDrives);
@@ -109,8 +115,11 @@ namespace luciole {
     // so name and bar center together; true when a name's width budget changed and the rows need another arrange.
     bool layoutDriveRows(Renderer& renderer);
     const Drive* driveAt(const Location& root) const;
+    void refreshDriveUsage(DriveUsageScope scope);
     PinService& m_pins;
     DriveMonitor& m_drives;
+    std::chrono::milliseconds m_usageInterval;
+    Timer m_usageTimer;
     SidebarTreeView* m_tree = nullptr;
     bool m_treeEnabled = false, m_showHidden = false, m_showDrives = true, m_showNetwork = true;
     bool m_pollingActive = false, m_updatesDeferred = false;

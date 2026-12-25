@@ -83,7 +83,8 @@ std::string luciole::driveSpaceText(const DriveUsage& usage) {
   );
 }
 
-luciole::PlacesSidebar::PlacesSidebar(PinService& pins, DriveMonitor& drives) : m_pins(pins), m_drives(drives) {
+luciole::PlacesSidebar::PlacesSidebar(PinService& pins, DriveMonitor& drives, std::chrono::milliseconds usageInterval)
+    : m_pins(pins), m_drives(drives), m_usageInterval(usageInterval) {
   setDirection(FlexDirection::Vertical);
   setAlign(FlexAlign::Stretch);
   setMinWidth(static_cast<float>(kDefaultSidebarWidth));
@@ -110,9 +111,26 @@ void luciole::PlacesSidebar::releaseLocation(const Location& root) {
 }
 
 void luciole::PlacesSidebar::setPollingActive(bool active) {
+  const bool changed = m_pollingActive != active;
   m_pollingActive = active;
   if (m_tree) {
     m_tree->setPollingActive(active);
+  }
+  if (!changed) {
+    return;
+  }
+  if (!active) {
+    m_usageTimer.stop();
+    return;
+  }
+  refreshDriveUsage(DriveUsageScope::All);
+  // No file system reports a change of its free space, and some, such as btrfs, release it well after a deletion.
+  m_usageTimer.startRepeating(m_usageInterval, [this] { refreshDriveUsage(DriveUsageScope::Local); });
+}
+
+void luciole::PlacesSidebar::refreshDriveUsage(DriveUsageScope scope) {
+  if (!m_tree && !m_driveRows.empty()) {
+    m_drives.refreshUsage(scope);
   }
 }
 
@@ -133,6 +151,9 @@ void luciole::PlacesSidebar::notifyLocationsChanged(
 ) {
   if (m_tree) {
     m_tree->notifyLocationsChanged(impact, visible, metadataOnly, includeMonitored);
+  }
+  if (visible && !metadataOnly) {
+    refreshDriveUsage(DriveUsageScope::All);
   }
 }
 
@@ -813,9 +834,7 @@ void luciole::PlacesSidebar::rebuild() {
       }
     }
   }
-  if (!m_driveRows.empty()) {
-    m_drives.refreshUsage();
-  }
+  refreshDriveUsage(DriveUsageScope::All);
   sync(m_current);
 }
 LayoutSize luciole::PlacesSidebar::doMeasure(Renderer& renderer, const LayoutConstraints& constraints) {
