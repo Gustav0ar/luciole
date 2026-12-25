@@ -866,7 +866,8 @@ void BrowserPage::setForeignDrop(
 bool BrowserPage::popupOwns(wl_surface* surface) const {
   return (m_popupSurface && m_popupSurface->wlSurface() == surface)
       || m_submenus.owns(surface)
-      || m_dialogDropdown.owns(surface);
+      || m_dialogDropdown.owns(surface)
+      || m_textMenu.owns(surface);
 }
 
 bool BrowserPage::popupCapturesAllKeys() const {
@@ -874,7 +875,7 @@ bool BrowserPage::popupCapturesAllKeys() const {
   return focused != nullptr && focused->capturesAllKeys();
 }
 
-bool BrowserPage::popup() const { return m_popupSurface != nullptr; }
+bool BrowserPage::popup() const { return m_popupSurface != nullptr || m_textMenu.isOpen(); }
 
 // Modal dialogs and quick preview dim the window; menus, popovers and other outside-click dialogs leave it undimmed.
 bool BrowserPage::dimsWindow() const {
@@ -1118,7 +1119,7 @@ void BrowserPage::outputChanged(wl_output* output) {
 }
 
 void BrowserPage::pointer(const PointerEvent& event) {
-  if (m_dialogDropdown.pointer(event)) {
+  if (m_dialogDropdown.pointer(event) || m_textMenu.pointer(event)) {
     return;
   }
   if (m_popupSurface != nullptr && event.type == PointerEvent::Type::Button && event.pressed) {
@@ -1175,7 +1176,9 @@ void BrowserPage::pointer(const PointerEvent& event) {
     if (event.pressed) {
       if (m_renameController.editingFile()) {
         if (m_renameController.inlineContains(x, y)) {
-          if (event.button != BTN_LEFT || m_renameController.submittingFile()) {
+          // A right press goes on to the text menu.
+          const bool textMenu = event.button == BTN_RIGHT && !m_dragDrop.dragging();
+          if ((event.button != BTN_LEFT && !textMenu) || m_renameController.submittingFile()) {
             if (!std::ranges::contains(m_swallowedInlineButtons, event.button)) {
               m_swallowedInlineButtons.push_back(event.button);
             }
@@ -1241,6 +1244,15 @@ void BrowserPage::pointer(const PointerEvent& event) {
       m_browserDirty = true;
       m_surface->requestUpdate();
     }
+  }
+  // After the press bookkeeping above, so a field gets it too, and before the handlers below, which would take
+  // the press from the inline rename editor.
+  if (event.type == PointerEvent::Type::Button
+      && event.pressed
+      && event.button == BTN_RIGHT
+      && !m_dragDrop.dragging()
+      && m_textMenu.press(*input, x, y, event)) {
+    return;
   }
   if (page && (m_detailsHeader.release(event, x, y) || m_detailsHeader.contextPress(event, x, y))) {
     return;
@@ -1469,6 +1481,9 @@ void BrowserPage::dispatchPointer(InputDispatcher& input, const PointerEvent& ev
 }
 
 void BrowserPage::keyboard(const KeyboardEvent& event) {
+  if (m_textMenu.key(event)) {
+    return;
+  }
   if (m_sidebar.key(event)) {
     return;
   }
@@ -3750,6 +3765,8 @@ void BrowserPage::closePopup() {
     m_preview.clear();
   }
   m_dialogDropdown.reset();
+  // A child popup goes before the dialog it sits on.
+  m_textMenu.close();
   m_activePopup.close();
   m_popupDispatcher.setSceneRoot(nullptr);
   m_popupDispatcher.setTextInputContext(nullptr, nullptr);
