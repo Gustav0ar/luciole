@@ -426,6 +426,11 @@ void LocationBarController::sync() {
   }
   if (m_locationInvalid) {
     m_locationArea->setBorder(colorSpecFromRole(ColorRole::Error), Style::borderWidth);
+  } else if (m_page.dispatcher().focusedArea() == m_location->inputArea()) {
+    // Administrator mode keeps its color, since narrow windows hide the badge while editing.
+    m_locationArea->setBorder(
+        admin ? colorSpecFromRole(ColorRole::Tertiary) : focusRingColorSpec(), Style::focusRingWidth
+    );
   } else if (admin) {
     m_locationArea->setBorder(colorSpecFromRole(ColorRole::Tertiary), Style::borderWidth);
   } else {

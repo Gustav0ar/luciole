@@ -32,7 +32,7 @@ class RenameController {
 public:
   RenameController(PageContext& page, luciole::PinService& pins);
 
-  // Attaches the frameless inline editor and its error note to `filePane`.
+  // Attaches the inline editor and its error note to `filePane`.
   void buildInlineEditor(Node& filePane);
   // True while a file or folder is being renamed inline.
   bool editingFile() const { return m_fileRenameTarget.has_value(); }
@@ -60,7 +60,7 @@ public:
   void syncInlineTarget();
   // BrowserPage::syncBrowser() hook after setSelectedIndex(): applies a queued scroll-into-view for the renaming item.
   void applyPendingReveal();
-  // BrowserPage::layoutFrame() hook: places the frameless inline input and error note over the target label.
+  // BrowserPage::layoutFrame() hook: places the inline field and error note over the target label.
   void layoutInline(Renderer& renderer);
 
   void openPlaceRename(const luciole::Bookmark& bookmark);
@@ -120,6 +120,7 @@ private:
   // The inline editor's job: checks the target, then renames it.
   std::shared_ptr<OperationJob> m_job;
   Node* m_inlineClip = nullptr;
+  Box* m_inlineFrame = nullptr;
   Input* m_inlineInput = nullptr;
   Flex* m_inlineErrorBanner = nullptr;
   Box* m_inlineErrorBar = nullptr;
