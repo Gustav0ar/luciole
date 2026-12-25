@@ -1187,6 +1187,7 @@ namespace {
         }
     };
     const auto request = R::capture(c);
+    TEST_CHECK(!R::state(A::ContainingFolder, c, request).enabled);
     TEST_CHECK(
         R::state(A::Open, c, request).enabled
         && R::state(A::Rename, c, request).enabled
@@ -1232,6 +1233,7 @@ namespace {
     TEST_CHECK(!R::state(A::Open, c, request).enabled);
     auto search = R::capture(c);
     search.targets = request.targets;
+    TEST_CHECK(R::state(A::ContainingFolder, c, search).enabled);
     TEST_CHECK(R::state(A::Trash, c, search).enabled && R::state(A::Rename, c, search).enabled);
     c.query = {};
     ++c.context;
@@ -1278,6 +1280,7 @@ namespace {
     model.applySnapshot(data);
     model.selectAll();
     const auto multiple = R::capture(c);
+    TEST_CHECK(!R::state(A::ContainingFolder, c, multiple).enabled);
     TEST_CHECK(
         !R::state(A::Open, c, multiple).enabled
         && R::state(A::Rename, c, multiple).enabled
@@ -1289,6 +1292,8 @@ namespace {
     ++data.generation;
     model.applySnapshot(data);
     TEST_CHECK(!R::state(A::Rename, c, R::capture(c)).enabled);
+    TEST_CHECK(model.select(1));
+    TEST_CHECK(R::state(A::ContainingFolder, c, R::capture(c)).enabled);
     data.status = luciole::DirectoryStatus::Cancelled;
     ++data.generation;
     model.applySnapshot(data);
@@ -1442,6 +1447,8 @@ namespace {
     TEST_CHECK(luciole::shortcutMatches(A::Settings, XKB_KEY_comma, KeyMod::Ctrl));
     TEST_CHECK(luciole::shortcutMatches(A::Back, XKB_KEY_Left, KeyMod::Alt));
     TEST_CHECK(luciole::shortcutMatches(A::Open, XKB_KEY_Return, 0));
+    TEST_CHECK(luciole::shortcutMatches(A::ContainingFolder, XKB_KEY_o, KeyMod::Ctrl | KeyMod::Alt));
+    TEST_CHECK(luciole::actionShortcutLabel(A::ContainingFolder) == "Ctrl+Alt+O");
     TEST_CHECK(luciole::shortcutMatches(A::QuickPreview, XKB_KEY_space, 0));
     TEST_CHECK(luciole::shortcutMatches(A::Properties, XKB_KEY_Return, KeyMod::Alt));
     TEST_CHECK(luciole::shortcutMatches(A::EditLocation, XKB_KEY_l, KeyMod::Ctrl));

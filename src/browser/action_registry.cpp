@@ -265,7 +265,16 @@ namespace {
         "actions.scripts.native-files-only"
     );
   }
-  State containing(const C&, const R& r) { return require(single(r), "actions.selection.needs-one"); }
+  State containing(const C&, const R& r) {
+    if (!single(r)) {
+      return unavailable("actions.selection.needs-one");
+    }
+    // Opening the parent also leaves an active search or current-folder filter.
+    return require(
+        !r.query.empty() || (r.folder && r.folder->isRecent()) || r.targets.front().location.parent() != r.folder,
+        "actions.open.already-in-folder"
+    );
+  }
   State linkTarget(const C& c, const R& r) {
     return require(
         single(r) && c.model.entry(r.targets.front().id)->symlink && !r.targets.front().location.isTrash(),
@@ -627,6 +636,7 @@ namespace {
       {.action = A::ContainingFolder,
        .labelKey = "actions.open.containing-folder",
        .glyph = "focus-2",
+       .keybind = K::ContainingFolder,
        .scope = S::Targets,
        .rule = containing},
       {.action = A::OriginalLocation,

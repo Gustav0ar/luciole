@@ -1527,7 +1527,7 @@ bool BrowserPage::shortcutKey(const KeyboardEvent& event) {
       && dispatchShortcut(
           event,
           {Action::CopyFiles, Action::CutFiles, Action::PasteFiles, Action::CopyTargetPath, Action::CopyTargetUri,
-           Action::ShowPreview, Action::Undo, Action::Redo}
+           Action::ContainingFolder, Action::ShowPreview, Action::Undo, Action::Redo}
       )) {
     return true;
   }

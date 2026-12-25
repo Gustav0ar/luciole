@@ -139,6 +139,7 @@
       "stop": "Stop Loading"
     },
     "open": {
+      "already-in-folder": "The containing folder is already open.",
       "containing-folder": "Show in Containing Folder",
       "link-target": "Show Link Target",
       "with": "Open With…"
