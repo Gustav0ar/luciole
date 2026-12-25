@@ -118,6 +118,7 @@ namespace luciole {
     void editSearchQuery(std::string text);
     void submitSearchQuery();
     void setSearchComposing(bool composing);
+    void setSearchOrderHeld(bool held);
     bool searchPending() const { return m_searchPending; }
     void activate(EntryId id);
     // Returns true when the callback was deferred. Retired browsing contexts discard it.

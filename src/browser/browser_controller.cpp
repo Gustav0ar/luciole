@@ -740,6 +740,16 @@ void luciole::BrowserController::setSearchComposing(bool composing) {
   }
 }
 
+void luciole::BrowserController::setSearchOrderHeld(bool held) {
+  // A deferred re-sort must preserve the visit being restored (testSearchOrderRestoration).
+  m_publishing = true;
+  const bool reordered = m_model.setSearchOrderHeld(held);
+  m_publishing = false;
+  if (reordered) {
+    notify();
+  }
+}
+
 void luciole::BrowserController::setSearchQuery(std::string text) {
   if (m_query == text) {
     submitSearchQuery();

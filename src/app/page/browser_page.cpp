@@ -739,6 +739,38 @@ void BrowserPage::focusChanged(InputArea* focused) {
     }
   }
   m_detailsHeader.focusChanged(focused);
+  syncSearchOrder();
+}
+
+void BrowserPage::syncSearchOrder(bool pointerInput) {
+  // A recursive search occupies the last column even if an ancestor has keyboard focus.
+  auto& controller = locationBrowser();
+  const auto& model = controller.model();
+  if (!controller.searchRecursive() || controller.searchQuery().empty() || model.rows().empty()) {
+    m_searchPointerEntry.reset();
+    return;
+  }
+  const auto* view = m_miller.enabled() ? m_millerView->view(m_miller.columns().size() - 1) : m_regularList;
+  // The dispatcher keeps the hover target during pointer capture. Tile tooltips and the
+  // scrollbar have their own input areas inside the same view.
+  const Node* hovered = dispatcher().hoveredArea();
+  while (hovered && hovered != view) {
+    hovered = hovered->parent();
+  }
+  // Layout can put new results under a stationary pointer, so only pointer input picks the entry.
+  if (!hovered) {
+    m_searchPointerEntry.reset();
+  } else if (pointerInput) {
+    if (const auto row = view->itemAtScene(m_pointerX, m_pointerY); row && *row < model.rows().size()) {
+      m_searchPointerEntry = model.rows()[*row];
+    }
+  }
+  // Every search run assigns new IDs, so a refreshed search sorts until the user interacts with it again.
+  controller.setSearchOrderHeld(
+      (m_searchPointerEntry && model.rowOf(*m_searchPointerEntry))
+      || (view && view == m_list && showsFileCursor() && model.selection().focused)
+      || dragging()
+  );
 }
 
 bool BrowserPage::completeLocationOnTab(std::uint32_t modifiers) { return m_locationBar.completeOnTab(modifiers); }
@@ -1397,11 +1429,17 @@ void BrowserPage::dispatchPointer(InputDispatcher& input, const PointerEvent& ev
     break;
   case PointerEvent::Type::Motion:
     input.pointerMotion(x, y, event.serial);
+    if (page) {
+      syncSearchOrder(true);
+    }
     if (page && m_dragDrop.dragging()) {
       m_dragDrop.updateDrag();
     }
     break;
   case PointerEvent::Type::Button:
+    if (page && event.pressed) {
+      syncSearchOrder(true);
+    }
     input.pointerButton(x, y, event.button, event.pressed, event.serial, event.time, event.touch);
     break;
   case PointerEvent::Type::Axis:
@@ -1617,6 +1655,7 @@ bool BrowserPage::shortcutKey(const KeyboardEvent& event) {
       && (millerKey(event) || m_fileKeys.listKey(event))) {
     m_renameController.cancelPendingResume();
     m_fileKeys.setKeyboardFocus(true);
+    syncSearchOrder();
     m_browserDirty = true;
     m_surface->requestUpdate();
     return true;
@@ -2766,8 +2805,6 @@ void BrowserPage::applyViewMode() {
   const bool grid = m_viewMode == luciole::ViewMode::Grid;
   m_list->setAdapter(grid ? &m_gridAdapter : &m_listAdapter);
   m_list->setColumns(grid ? 0 : 1);
-  // Details rows reserve the lane so the column header stays aligned; grid cells only yield it while scrolling.
-  m_list->scrollView().setReserveScrollbarGutter(!grid);
   m_list->setMinCellWidth(luciole::gridMetrics(gridIconSize(), m_savedSettings.presentation, false).minWidth);
   m_list->setCellHeight(gridHeight());
   m_list->setColumnGap(grid ? luciole::gridMetrics(gridIconSize(), m_savedSettings.presentation, false).gap : 0.0F);
@@ -2971,6 +3008,10 @@ void BrowserPage::syncBrowser() {
     adapter->setPresentation(m_savedSettings.presentation, snapshot.metadata.filesystem.readOnly);
   }
   const bool gridMode = m_viewMode == luciole::ViewMode::Grid;
+  // A scrollbar appearing mid-search must not change the grid's column count.
+  m_regularList->scrollView().setReserveScrollbarGutter(
+      !gridMode || (browser().searchRecursive() && !browser().searchQuery().empty())
+  );
   const auto metrics = luciole::gridMetrics(gridIconSize(), m_savedSettings.presentation, false);
   m_list->setColumnGap(gridMode ? metrics.gap : 0.0F);
   m_list->setRowGap(gridMode ? metrics.gap : m_viewMode == luciole::ViewMode::Miller ? 0.0F : 2.0F);
@@ -3193,6 +3234,8 @@ void BrowserPage::prepareFrame(bool, bool layout) {
   m_propertiesController.onFrame();
   m_batchRename.onFrame();
   m_renameController.onFrame();
+  // A drag can finish outside the window without another hover or focus event.
+  syncSearchOrder();
   if (m_browserDirty) {
     m_browserDirty = false;
     m_renameController.syncPlaceEditors();

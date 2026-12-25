@@ -28,6 +28,8 @@ namespace luciole {
     bool incrementalResults = false; // Fresh current-scan batches, rather than retained refresh entries.
     // Some local entries still carry a name-based content type; sniffed types follow as further publications.
     bool contentTypesPending = false;
+    // Recursive searches append in breadth-first order. Empty depths share the next depth's start.
+    std::vector<std::size_t> searchDepthStarts{}; // NOLINT(readability-redundant-member-init): designated initializers.
   };
 
   // Main/default-context service. Observers run there and must not throw.

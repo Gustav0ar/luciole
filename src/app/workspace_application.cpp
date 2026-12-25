@@ -1059,6 +1059,11 @@ luciole::WindowId WorkspaceApplication::createNativeWindow(std::unique_ptr<FileC
     );
   });
   host->dispatcher.setFocusChangeCallback([this, raw](InputArea*, InputArea* focused) { focusChanged(*raw, focused); });
+  host->dispatcher.setHoverChangeCallback([this, raw](InputArea*, InputArea*) {
+    for (auto tab : raw->mounted) {
+      m_pages.at(tab)->syncSearchOrder();
+    }
+  });
   const bool choosing = host->chooser != nullptr;
   host->surface.setUseSSD(m_defaults.useSSD);
   if (!host->surface.initialize(

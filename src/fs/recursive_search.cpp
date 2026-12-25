@@ -60,7 +60,7 @@ struct luciole::RecursiveSearch::State : std::enable_shared_from_this<State> {
   std::size_t skipped = 0;
   std::uint64_t nextId = std::uint64_t{1} << 63;
   std::function<void()> changed;
-  // Coalesces result publications after the first: each one re-sorts every result so far.
+  // Show the first matches immediately, then coalesce further publications.
   GSource* publishTimer = nullptr;
   bool resultsPublished = false;
   std::shared_ptr<Scan> active;
@@ -186,6 +186,9 @@ struct luciole::RecursiveSearch::State : std::enable_shared_from_this<State> {
                 owner.consume(request->scan, G_FILE_INFO(item->data));
               }
               if (!request->scan->entries.empty()) {
+                owner.snapshot.searchDepthStarts.resize(
+                    request->scan->current->depth + 1, owner.snapshot.entries.size()
+                );
                 owner.snapshot.entries = DirectoryEntries::concatenate(
                     {owner.snapshot.entries, DirectoryEntries(std::move(request->scan->entries))}
                 );

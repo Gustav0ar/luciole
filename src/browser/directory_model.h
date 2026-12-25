@@ -66,6 +66,8 @@ namespace luciole {
     bool metadataPending(std::span<const EntryId> ids, std::uint8_t details = 0) const;
     void requestDetails(EntryId id, std::uint8_t details) const;
     void setSort(SortOptions options);
+    // Keep existing search rows in place as matches arrive. Returns true if releasing the hold re-sorted them.
+    bool setSearchOrderHeld(bool held);
     void setGroupingEnabled(bool enabled);
     void refreshGroupingDate();
     Grouping grouping() const { return m_groupingEnabled && !m_preserveRootOrder ? m_sort.grouping : Grouping::None; }
@@ -131,7 +133,8 @@ namespace luciole {
     void prepareSortKeys();
     void prepareGroups();
     void projectGroups();
-    void rebuildProjection(bool resort = true);
+    enum class ProjectionChange : std::uint8_t { Refresh, Filter, Reorder };
+    void rebuildProjection(ProjectionChange change = ProjectionChange::Refresh);
     void reconcileSelection();
     void notify() const;
     bool canSelect() const;
@@ -142,6 +145,7 @@ namespace luciole {
       std::uint32_t source;
       bool directory; // A folder or a link to one, for Folders first.
       bool hidden;
+      std::uint16_t searchDepth;
       const Presentation* presentation;
       // The value a numeric sort field compares, nullopt while unknown.
       std::optional<std::uint64_t> number;
@@ -185,6 +189,8 @@ namespace luciole {
     std::optional<EntryId> m_scrollAnchor;
     bool m_selectionAvailable = false;
     bool m_preserveRootOrder = false;
+    bool m_searchOrderHeld = false;
+    bool m_searchSortPending = false;
     bool m_singleSelection = false;
     EntryFilter m_entryFilter;
     std::function<void()> m_changed;

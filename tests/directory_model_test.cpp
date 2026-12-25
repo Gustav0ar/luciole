@@ -54,6 +54,41 @@ namespace {
     TEST_CHECK(model.selectedIds() == expected);
   }
 
+  void testSearchInteraction() {
+    DirectoryModel model;
+    const auto near = entry(1, "Projects");
+    const auto z = entry(2, "Z-project");
+    const auto m = entry(3, "M-project");
+    const auto a = entry(4, "A-project");
+    auto publish = [&](std::vector<DirectoryEntry> entries, DirectoryStatus status) {
+      auto batch = snapshot(std::move(entries), model.snapshot().generation + 1);
+      batch.status = status;
+      batch.incrementalResults = true;
+      batch.searchDepthStarts = {0, 1};
+      TEST_CHECK(model.applySnapshot(std::move(batch)));
+    };
+    publish({near, z, m}, DirectoryStatus::Loading);
+    rows(model, {1, 3, 2});
+    model.setSearchOrderHeld(true);
+    publish({near, z, m, a}, DirectoryStatus::Loading);
+    rows(model, {1, 3, 2, 4});
+    TEST_CHECK(model.select(3));
+    publish({near, z, m, a, entry(5, "B-project")}, DirectoryStatus::Ready);
+    rows(model, {1, 3, 2, 4, 5});
+    TEST_CHECK(model.rowOf(3) == 1 && model.rowOf(5) == 4);
+    model.setSearchOrderHeld(false);
+    rows(model, {1, 4, 5, 3, 2});
+    TEST_CHECK(model.selection().focused == 3 && model.rowOf(3) == 3);
+    selected(model, {3});
+
+    // Explicit sorting takes effect even with the pointer inside the view.
+    model.setSearchOrderHeld(true);
+    model.setSort({.descending = true});
+    rows(model, {1, 2, 3, 5, 4});
+    model.applySnapshot(snapshot({a, z}, model.snapshot().generation + 1));
+    rows(model, {2, 4});
+  }
+
   void testFileGroups() {
     auto textA = entry(1, "a.txt"), textZ = entry(2, "z.txt");
     auto imageA = entry(3, "a.png"), imageZ = entry(4, "z.png");
@@ -1236,6 +1271,7 @@ int main() {
     g_setenv("LC_ALL", "C", true);
     g_setenv("LANGUAGE", "C", true);
     std::setlocale(LC_ALL, "C");
+    testSearchInteraction();
     testFileGroups();
     testPendingFileGroups();
     testPublishedEntryOwnership();

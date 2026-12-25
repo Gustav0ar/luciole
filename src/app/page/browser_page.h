@@ -170,6 +170,7 @@ public:
   bool owns(const Node* node) const;
   // The window dispatcher's focus moved to `focused`.
   void focusChanged(InputArea* focused);
+  void syncSearchOrder(bool pointerInput = false);
   void windowFocusChanged(bool entered);
   void windowVisibilityChanged(bool visible);
   bool completeLocationOnTab(std::uint32_t modifiers);
@@ -469,6 +470,7 @@ private:
   bool m_revealProperties = false;
   float m_pointerX = 0;
   float m_pointerY = 0;
+  std::optional<luciole::EntryId> m_searchPointerEntry;
   std::uint32_t m_popupSerial = 0;
   Flex* m_filePane = nullptr;
   OperationHub& m_hub;
