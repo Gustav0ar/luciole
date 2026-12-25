@@ -72,7 +72,7 @@ namespace luciole::archive_work {
   };
   struct Stage {
     std::string path;
-    // Extraction stages beside its destination; member opening and compression use temporary storage.
+    // Compression and extraction stage beside their destinations; member opening uses temporary storage.
     explicit Stage(const std::filesystem::path& parent = {}) {
       std::error_code ignored;
       const auto directory = parent.empty() ? std::filesystem::temp_directory_path(ignored) : parent;

@@ -128,6 +128,11 @@ namespace {
   void wait(luciole::ArchiveService& service, Pump& pump) {
     pump.until([&] { return !service.busy(); });
   }
+  bool stagesRemoved(const fs::path& folder) {
+    return std::ranges::none_of(fs::directory_iterator(folder), [](const auto& entry) {
+      return entry.path().filename().native().starts_with(".luciole-archive-");
+    });
+  }
   luciole::ArchivePasswordRequest passwordRequest(
       luciole::ArchiveService& service, Pump& pump, std::source_location caller = std::source_location::current()
   );
@@ -277,6 +282,102 @@ namespace {
       TEST_CHECK(std::distance(fs::directory_iterator(parent), fs::directory_iterator{}) == 1);
       TEST_CHECK(read(destination / "folder/payload") == "destination filesystem bytes" && read(source) == original);
     }
+  }
+  void testCompressionStorage(const Fixture& fixture, Pump& pump) {
+    const auto root = fixture.root / "compression-storage";
+    const auto source = root / "source";
+    const auto parent = source / "outputs";
+    fs::create_directories(parent);
+    fs::create_directory(source / ".luciole-archive-user");
+    write(source / "payload", "source bytes");
+    write(source / ".luciole-archive-user/keep", "user bytes");
+    const auto alias = root / "source-alias";
+    fs::create_directory_symlink(source, alias);
+    const auto unavailableTmp = root / "not-a-directory";
+    write(unavailableTmp, "temporary path canary");
+    TEST_CHECK(::setenv("TMPDIR", unavailableTmp.c_str(), 1) == 0);
+    const luciole::CancelToken cancel;
+    for (const auto& outputParent : {source, parent, alias / "outputs"}) {
+      const auto originalItems = std::distance(fs::directory_iterator(outputParent), fs::directory_iterator{});
+      for (const auto& format : luciole::archiveFormats()) {
+        // Libarchive's 7z encoder keeps its own temporary spool in TMPDIR.
+        const auto tmp = format.format == luciole::ArchiveFormat::SevenZip ? fixture.root / "tmp" : unavailableTmp;
+        TEST_CHECK(::setenv("TMPDIR", tmp.c_str(), 1) == 0);
+        const auto destination = outputParent / ("created" + std::string(format.suffix));
+        luciole::archive_work::Progress progress;
+        auto prepared = luciole::archive_work::compress(
+            {location(source)}, location(destination), format.format, luciole::ArchiveCompressionLevel::Balanced, {},
+            cancel, progress
+        );
+        const fs::path stage(prepared.stage);
+        TEST_CHECK(stage.parent_path() == outputParent && stage.filename().native().starts_with('.'));
+        struct stat mode{};
+        TEST_CHECK(::stat(stage.c_str(), &mode) == 0 && (mode.st_mode & 0777) == 0700);
+        TEST_CHECK(!fs::exists(destination) && fs::is_empty(fixture.root / "tmp"));
+        TEST_CHECK(progress.totalBytes.load() == 22 && progress.bytes.load() == 22);
+        TEST_CHECK(progress.totalItems.load() == 5 && progress.items.load() == 5);
+        auto known = luciole::archive_work::inspect(*prepared.output, {}, cancel, progress);
+        TEST_CHECK(known.catalog->entries.size() == 5);
+        TEST_CHECK(std::ranges::none_of(known.catalog->entries, [&](const auto& entry) {
+          return entry.path.contains(stage.filename().native());
+        }));
+        TEST_CHECK(!luciole::archive_work::cleanup({prepared.stage}));
+        TEST_CHECK(std::distance(fs::directory_iterator(outputParent), fs::directory_iterator{}) == originalItems);
+
+        luciole::ArchiveService service;
+        TEST_CHECK(service.compress({location(source)}, location(destination), format.format));
+        wait(service, pump);
+        TEST_CHECK(!service.error() && fs::exists(destination));
+        TEST_CHECK(std::distance(fs::directory_iterator(outputParent), fs::directory_iterator{}) == originalItems + 1);
+        const auto extracted = root / "extracted";
+        TEST_CHECK(service.extract(location(destination), location(extracted)));
+        wait(service, pump);
+        TEST_CHECK(!service.error());
+        TEST_CHECK(read(extracted / "source/payload") == "source bytes");
+        TEST_CHECK(read(extracted / "source/.luciole-archive-user/keep") == "user bytes");
+        TEST_CHECK(fs::is_empty(extracted / "source/outputs"));
+        fs::remove_all(extracted);
+        fs::remove(destination);
+      }
+    }
+    TEST_CHECK(read(unavailableTmp) == "temporary path canary");
+    TEST_CHECK(::setenv("TMPDIR", (fixture.root / "tmp").c_str(), 1) == 0);
+  }
+  void testCompressionStorageCleanup(const Fixture& fixture, Pump& pump) {
+    const auto root = fixture.root / "compression-cleanup";
+    const auto parent = root / "outputs";
+    fs::create_directories(parent);
+    const auto source = root / "payload";
+    const auto destination = parent / "created.zip";
+    write(source, "source bytes");
+    write(destination, "existing archive canary");
+    for (unsigned action = 0; action < 3; ++action) {
+      auto owner = std::make_unique<luciole::ArchiveService>();
+      TEST_CHECK(owner->compress({location(source)}, location(destination), luciole::ArchiveFormat::Zip));
+      pump.until([&] { return owner->conflict().has_value() || !owner->busy(); });
+      TEST_CHECK(owner->conflict());
+      TEST_CHECK(std::distance(fs::directory_iterator(parent), fs::directory_iterator{}) == 2);
+      if (action == 0) {
+        owner->cancel();
+        wait(*owner, pump);
+      } else if (action == 1) {
+        TEST_CHECK(owner->resolve(owner->conflict()->id, luciole::TransferConflictChoice::Skip));
+        wait(*owner, pump);
+      } else {
+        owner.reset();
+        pump.until([&] { return std::distance(fs::directory_iterator(parent), fs::directory_iterator{}) == 1; });
+      }
+      TEST_CHECK(std::distance(fs::directory_iterator(parent), fs::directory_iterator{}) == 1);
+      TEST_CHECK(read(destination) == "existing archive canary" && read(source) == "source bytes");
+    }
+    luciole::ArchiveLimits limits;
+    limits.maxArchiveBytes = 1;
+    luciole::ArchiveService limited(limits);
+    TEST_CHECK(limited.compress({location(source)}, location(destination), luciole::ArchiveFormat::Zip));
+    wait(limited, pump);
+    TEST_CHECK(limited.error() && limited.error()->kind == luciole::FileErrorKind::NoSpace);
+    TEST_CHECK(std::distance(fs::directory_iterator(parent), fs::directory_iterator{}) == 1);
+    TEST_CHECK(read(destination) == "existing archive canary" && read(source) == "source bytes");
   }
   void testSearchOnlyAncestors() {
     // Run in a separate process so root CI can exercise actual read-permission denial.
@@ -3597,7 +3698,8 @@ esac
       } catch (const std::exception&) {
         failed = true;
       }
-      TEST_CHECK(failed && !fs::exists(fixture.root / "failed-output") && fs::is_empty(fixture.root / "tmp"));
+      TEST_CHECK(failed && !fs::exists(fixture.root / "failed-output"));
+      TEST_CHECK(stagesRemoved(fixture.root) && fs::is_empty(fixture.root / "tmp"));
     }
     return 0;
   }
@@ -3608,13 +3710,13 @@ esac
     TEST_CHECK(service.compress({location(source)}, location(output), luciole::ArchiveFormat::Zip));
     service.cancel();
     wait(service, pump);
-    TEST_CHECK(!fs::exists(output) && service.error());
+    TEST_CHECK(!fs::exists(output) && service.error() && stagesRemoved(fixture.root));
     write(output, "keep me");
     auto owner = std::make_unique<luciole::ArchiveService>();
     TEST_CHECK(owner->compress({location(source)}, location(output), luciole::ArchiveFormat::Zip));
     pump.until([&] { return owner->conflict().has_value(); });
     owner.reset();
-    pump.until([&] { return fs::is_empty(fixture.root / "tmp"); });
+    pump.until([&] { return stagesRemoved(fixture.root); });
     TEST_CHECK(read(output) == "keep me");
   }
 } // namespace
@@ -3638,6 +3740,13 @@ int main(int argc, char** argv) {
       testBatchConflictAndChanges(fixture, pump);
       testBatchPasswords(fixture, pump);
       std::println("batch archive extraction checks passed");
+      return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--compression-storage") {
+      Fixture fixture;
+      Pump pump;
+      testCompressionStorage(fixture, pump);
+      testCompressionStorageCleanup(fixture, pump);
       return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--nested-archives") {
@@ -3686,6 +3795,8 @@ int main(int argc, char** argv) {
     Fixture fixture;
     Pump pump;
     testExtractionStorage(fixture, pump);
+    testCompressionStorage(fixture, pump);
+    testCompressionStorageCleanup(fixture, pump);
     testLiteralSourceLinks(fixture, pump);
     testLinkReview(fixture, pump);
     testRarProviders(fixture, pump);
@@ -3776,7 +3887,7 @@ int main(int argc, char** argv) {
         g_subprocess_new(G_SUBPROCESS_FLAGS_NONE, nullptr, "/proc/self/exe", "--search-only-ancestors", nullptr)
     );
     TEST_CHECK(searchOnly && g_subprocess_wait_check(searchOnly.get(), nullptr, nullptr));
-    TEST_CHECK(fs::is_empty(fixture.root / "tmp"));
+    TEST_CHECK(stagesRemoved(fixture.root) && fs::is_empty(fixture.root / "tmp"));
     std::println("archive checks passed");
     return 0;
   } catch (const std::exception& error) {
