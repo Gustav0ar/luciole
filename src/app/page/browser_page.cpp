@@ -616,7 +616,8 @@ void BrowserPage::setLocationChangedCallback(
     std::function<void()> callback, std::optional<luciole::Location> requested
 ) {
   m_reportedLocation = location();
-  if (!m_reportedLocation) {
+  m_launchPending = !m_reportedLocation;
+  if (m_launchPending) {
     m_reportedLocation = std::move(requested);
   }
   m_locationChanged = std::move(callback);
@@ -627,9 +628,16 @@ void BrowserPage::reportLocation() {
     return;
   }
   const auto& current = locationBrowser().model().snapshot().location;
-  if (current && current != m_reportedLocation) {
+  if (!current) {
+    return;
+  }
+  // The folder a launch resolves to, such as the parent of an archive, is not a change.
+  const bool launched = std::exchange(m_launchPending, false);
+  if (current != m_reportedLocation) {
     m_reportedLocation = current;
-    m_locationChanged();
+    if (!launched) {
+      m_locationChanged();
+    }
   }
 }
 

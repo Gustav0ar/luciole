@@ -418,6 +418,7 @@ private:
   luciole::WindowSurface& surface() override;
   InputDispatcher& dispatcher() override;
   void focusFileList() override;
+  void reportLocation();
 
   WaylandConnection& m_connection;
   RenderContext& m_renderer;
@@ -427,8 +428,8 @@ private:
   InputDispatcher* m_dispatcher;
   luciole::BrowserController m_browser;
   luciole::MillerColumns m_miller;
-  void reportLocation();
   std::optional<luciole::Location> m_reportedLocation;
+  bool m_launchPending = false;
   std::function<void()> m_locationChanged;
   MillerView* m_millerView = nullptr;
   VirtualGridView* m_regularList = nullptr;
