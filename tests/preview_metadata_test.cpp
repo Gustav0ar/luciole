@@ -218,6 +218,15 @@ namespace {
     preview.show(source, 512);
     wait([&] { return !preview.busy(); });
     TEST_CHECK(value(preview.snapshot().metadata, "Pixel size") == "640 × 360 px");
+    preview.setTimeFormat(luciole::TimeFormat::Hour12);
+    TEST_CHECK(preview.snapshot().metadataPending && preview.snapshot().metadata.empty());
+    // Remote files are never probed, so the superseded local probe must not leave them pending.
+    auto remote = source;
+    remote.place = luciole::Location::fromUri("sftp://example.invalid/remote.png");
+    preview.show(remote, 128);
+    TEST_CHECK(!preview.snapshot().metadataPending);
+    wait([&] { return !preview.busy(); });
+    TEST_CHECK(!preview.snapshot().metadataPending && preview.snapshot().metadata.empty());
     const auto document = root / "page.pdf";
     writePdf(document);
     fields = inspect(document, "application/pdf");
