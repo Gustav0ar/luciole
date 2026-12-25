@@ -2722,12 +2722,13 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
       schedule();
       return false;
     }
-    // A monitor may send just one event. Retry once there, then surface a persistent error.
-    // Polled folders retry via their normal probe schedule.
+    // Without active polling, retry once before surfacing the error (testUnpolledReadRecovery).
+    const bool retryOnProbe = canProbe();
     if (scan->silent
         && error
         && snapshot.status == DirectoryStatus::Ready
-        && (needsProbe() || (monitored() && silentScanErrors == 0))
+        && (needsProbe() || monitored())
+        && (retryOnProbe || silentScanErrors == 0)
         && (error->kind == FileErrorKind::Unavailable
             || error->kind == FileErrorKind::NotMounted
             || error->kind == FileErrorKind::Other)) {
@@ -2735,7 +2736,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
       scan->accessPending = false;
       scan->filesystemPending = false;
       recordProbeError(silentScanErrors);
-      if (churned || monitored()) {
+      if (churned || !retryOnProbe) {
         schedule();
       } else {
         syncProbe();

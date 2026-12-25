@@ -1935,13 +1935,14 @@ namespace {
     TEST_CHECK(session.snapshot().generation == stableGen);
   }
 
-  void testMonitoredReadRecovery(Pump& pump) {
+  void testUnpolledReadRecovery(Pump& pump, bool monitored) {
     Fixture fixture;
     fixture.write("item.txt");
     int attempts = 0;
     int failures = 1;
     DirectorySession session;
     DirectorySession::ProbePolicy policy;
+    policy.skipLocalMonitor = !monitored;
     policy.backgroundScanErrorOverride = [&] -> std::optional<luciole::FileError> {
       ++attempts;
       if (failures > 0) {
@@ -1953,14 +1954,20 @@ namespace {
     session.setProbePolicy(std::move(policy));
     session.open(fixture.location());
     ready(pump, session);
-    TEST_CHECK(session.monitored());
+    TEST_CHECK(session.monitored() == monitored);
 
-    // No polling or subsequent monitor event can rescue this read.
+    // Without a monitor, only the retry can pick up this change.
+    if (!monitored) {
+      fixture.write("added.txt");
+    }
     session.revalidate();
     pump.until([&] { return attempts == 1; });
     TEST_CHECK(session.snapshot().status == DirectoryStatus::Ready && hasEntry(session, "item.txt"));
     pump.until([&] { return attempts == 2; });
     TEST_CHECK(session.snapshot().status == DirectoryStatus::Ready && hasEntry(session, "item.txt"));
+    if (!monitored) {
+      TEST_CHECK(hasEntry(session, "added.txt"));
+    }
 
     failures = 2;
     session.revalidate();
@@ -2157,7 +2164,8 @@ int main() {
     testGvfsProviderUnstampedFallback(pump);
     testUnstampedLargeDirectoryDeletion(pump);
     testProviderStaticStampReconciliation(pump);
-    testMonitoredReadRecovery(pump);
+    testUnpolledReadRecovery(pump, true);
+    testUnpolledReadRecovery(pump, false);
     testAutomountRecoveryAndVisibilityRemount(pump);
     testAutomountPatchAndRetry(pump);
     testSlowLinkTarget(pump);
