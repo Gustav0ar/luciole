@@ -133,6 +133,10 @@ int luciole::runApplication(const std::optional<std::string>& initialLocation, S
   }
   g_stopRequested = 0;
   const auto previousHup = std::signal(SIGHUP, stopRequested);
+  if (previousHup == SIG_IGN) {
+    // Started with nohup: keep running after the terminal closes.
+    std::signal(SIGHUP, SIG_IGN);
+  }
   const auto previousTerm = std::signal(SIGTERM, stopRequested);
   const auto previousInt = std::signal(SIGINT, stopRequested);
   int result = EXIT_SUCCESS;
