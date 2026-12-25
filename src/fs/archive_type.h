@@ -11,6 +11,7 @@
 namespace luciole {
   enum class ArchiveCompression { None, Gzip, Bzip2, Zstd, Xz };
   enum class ArchiveCompressionLevel : std::uint8_t { Fast, Balanced, Maximum };
+  enum class ArchiveFormat { Zip, Tar, TarGzip, TarBzip2, TarZstd, TarXz, SevenZip };
   // Native outer-filter support; this never discovers or starts helper programs.
   bool archiveCompressionAvailable(ArchiveCompression compression);
   // A byte-split ZIP part named <name>.zip.NNN; only part 001 opens the set.

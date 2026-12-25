@@ -1524,9 +1524,7 @@ bool luciole::TransferService::launch(TransferRequest request, bool retry) {
         const auto copied = completedCopies(*job, outcomes);
         bool captureChanged = checkpointFailed;
         // A receipt must cover every completed copy, including children of merged folders.
-        if (work.linkedCopyHistory && copied && *copied == work.linkedCopies) {
-          work.linkedCopyHistory->capture(outcomes, copyReceipt, receipt);
-        } else if (!retry && collectingCopies && copied && *copied > 0 && *copied == publishedCopies) {
+        if (!retry && collectingCopies && copied && *copied > 0 && *copied == publishedCopies) {
           try {
             copyReceipt = CopyReceipt::capture(copies, job->request.action, token);
           } catch (const FileErrorException&) {

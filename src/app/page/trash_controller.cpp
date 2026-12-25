@@ -293,9 +293,10 @@ void TrashController::emptyTrashChanged(OperationJob& job) {
     }
     m_page.actionError(std::move(message));
     auto& browser = m_page.browser();
-    if (snapshot.outsideTrash) {
+    const auto& location = browser.model().snapshot().location;
+    if (snapshot.outsideTrash || (snapshot.selection && location == luciole::Location::trash())) {
       browser.refresh();
-    } else if (const auto& location = browser.model().snapshot().location; location && location->isTrash()) {
+    } else if (location && location->isTrash()) {
       browser.open(luciole::Location::trash());
     }
   } else if (snapshot.status == luciole::EmptyTrashStatus::Error && job.takeResult()) {

@@ -16,8 +16,9 @@ namespace luciole {
   class FileIcon final : public Node {
   public:
     FileIcon(FileIconCache& cache, float size, ThumbnailService* thumbnails = nullptr);
-    void bindFile(const DirectoryEntry& entry, ColorSpec foreground);
+    void bindFile(const DirectoryEntry& entry, ColorSpec foreground, bool refreshing);
     void setEmblems(bool link, bool readOnly);
+    void setCheckerboard(bool enabled);
     void setThumbnailVisible(bool visible);
     void releaseFile(Renderer& renderer);
     ~FileIcon() override;
@@ -65,6 +66,7 @@ namespace luciole {
     SharedTextureCache::Lease m_texture;
     SharedTextureCache::Lease m_pendingTexture;
     std::shared_ptr<const LoadedImageFile> m_requestedPixels;
+    bool m_checkerboardEnabled = true;
     bool m_requestedCheckerboard = false;
     bool m_textureCheckerboard = false;
     bool m_textureSymbolic = false;

@@ -285,6 +285,13 @@ namespace {
     data.refresh();
     wait([&] { return replies == 2; });
     TEST_CHECK(value(data, "Size") == "6 bytes");
+    // Multi-megabyte files read as megabytes, not a raw byte count.
+    const auto big = root / "big.bin";
+    std::ofstream(big).close();
+    std::filesystem::resize_file(big, 1234567);
+    data.show(target(big));
+    wait([&] { return replies == 3; });
+    TEST_CHECK(value(data, "Size") == "1.2\xC2\xA0MiB");
     auto other = target(b);
     TEST_CHECK(!luciole::sameTooltipFile(first, other));
     auto recycled = first;
@@ -297,7 +304,7 @@ namespace {
     twelveHour.timeFormat = luciole::TimeFormat::Hour12;
     TEST_CHECK(!luciole::sameTooltipFile(first, twelveHour));
     data.show(twelveHour);
-    wait([&] { return replies == 3; });
+    wait([&] { return replies == 4; });
     const auto modified12h = value(data, "Modified");
     TEST_CHECK(modified12h.ends_with(" AM") || modified12h.ends_with(" PM"));
     data.show(first);

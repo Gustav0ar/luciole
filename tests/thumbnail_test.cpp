@@ -1377,6 +1377,13 @@ namespace {
     asset = thumbnails.request(entry, 48);
     TEST_CHECK(asset && asset->ready && asset->pixels);
     TEST_CHECK(thumbnails.prepared(entry) == asset && thumbnails.queuedJobs() == 0);
+    // A recycled browser row needs its own texture even when a larger preview is cached.
+    const auto preview = thumbnails.request(entry, 1024, true, luciole::ThumbnailPurpose::Preview);
+    TEST_CHECK(preview);
+    pump.until([&] { return preview->ready; });
+    TEST_CHECK(thumbnails.prepared(entry) == preview);
+    TEST_CHECK(thumbnails.prepared(entry, 48) == asset);
+    TEST_CHECK(!thumbnails.prepared(entry, 256) && thumbnails.queuedJobs() == 0);
     const auto stampBefore = test::fileStamp(path);
     auto replacement = picture();
     std::ranges::fill(replacement.rgba, 255);

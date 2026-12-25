@@ -580,10 +580,103 @@ namespace {
     TEST_CHECK(session.snapshot().entries.empty());
   }
 
+  void testSilentMonitorRescans(Pump& pump) {
+    Fixture fixture;
+    fixture.write("seed.txt", "one");
+
+    DirectorySession session;
+    session.open(fixture.location());
+    ready(pump, session);
+    pump.until([&session] { return !session.snapshot().metadataLoading; });
+    const auto initialGen = session.snapshot().generation;
+
+    bool sawLoading = false;
+    bool sawMetadataLoading = false;
+    int generationChanges = 0;
+    auto lastGen = initialGen;
+    session.setChangedCallback([&] {
+      const auto& snap = session.snapshot();
+      if (snap.status == DirectoryStatus::Loading) {
+        sawLoading = true;
+      }
+      if (snap.metadataLoading) {
+        sawMetadataLoading = true;
+      }
+      if (snap.generation != lastGen) {
+        lastGen = snap.generation;
+        ++generationChanges;
+      }
+    });
+
+    // Adding a file on a monitored folder must update silently without flashing Loading or clearing metadata.
+    fixture.write("added.txt", "hello");
+    pump.until([&] { return hasEntry(session, "added.txt"); });
+    TEST_CHECK(!sawLoading && !sawMetadataLoading);
+    TEST_CHECK(generationChanges == 1);
+    TEST_CHECK(session.snapshot().metadata.access.read == true);
+    session.setChangedCallback({});
+
+    // In-place edits on a monitored catalogue folder must still refresh cached facts without flashing Loading.
+    Fixture catalogueFixture;
+    catalogueFixture.write("seed.txt", "one");
+    for (int i = 0; i < 520; ++i) {
+      catalogueFixture.write(std::format("item-{:04}.txt", i), "x");
+    }
+    DirectorySession catalogue;
+    catalogue.setCatalogueEnabled(true);
+    catalogue.open(catalogueFixture.location());
+    ready(pump, catalogue);
+    pump.until([&catalogue] { return !catalogue.snapshot().metadataLoading; });
+    TEST_CHECK(catalogue.snapshot().entries.isCatalogue());
+    std::size_t seedIndex = 0;
+    for (std::size_t i = 0; i < catalogue.snapshot().entries.size(); ++i) {
+      if (catalogue.snapshot().entries.brief(i).name == "seed.txt") {
+        seedIndex = i;
+        break;
+      }
+    }
+    // An unchanged silent scan must resume even the first metadata request before anything is cached.
+    const auto id = catalogue.snapshot().entries.brief(seedIndex).id;
+    catalogue.requestMetadata(seedIndex, id);
+    catalogue.revalidate(true);
+    pump.until([&] { return entry(catalogue, "seed.txt").size == 3; });
+
+    bool catalogueSawLoading = false;
+    catalogue.setChangedCallback([&] {
+      if (catalogue.snapshot().status == DirectoryStatus::Loading) {
+        catalogueSawLoading = true;
+      }
+    });
+    catalogueFixture.write("seed.txt", "updated-content");
+    pump.until([&] { return entry(catalogue, "seed.txt").size == 15; });
+    TEST_CHECK(!catalogueSawLoading);
+    catalogue.setChangedCallback({});
+
+    for (const auto permissions : {fs::perms::owner_read, fs::perms::owner_all}) {
+      fs::permissions(catalogueFixture.path / "seed.txt", permissions);
+      pump.until([&] { return catalogue.snapshot().metadataLoading; });
+      TEST_CHECK(!catalogue.snapshot().entries.known(seedIndex));
+      pump.until([&] { return !catalogue.snapshot().metadataLoading; });
+      catalogue.requestMetadata(seedIndex, id, luciole::EntryDetails::Permissions);
+      pump.until([&] { return catalogue.snapshot().entries.known(seedIndex) != nullptr; });
+      TEST_CHECK(
+          catalogue.snapshot().entries.known(seedIndex)->details.mode == static_cast<std::uint32_t>(permissions)
+      );
+    }
+  }
+
   void testLateAdditionNotifications(Pump& pump, bool catalogue) {
     Fixture fixture;
     Fixture incoming;
+    int scans = 0;
     DirectorySession session;
+    DirectorySession::ProbePolicy policy;
+    // The native listing classifies the folder on each completed scan, including identical results.
+    policy.networkCheck = [&](const std::string&) {
+      ++scans;
+      return false;
+    };
+    session.setProbePolicy(std::move(policy));
     session.setCatalogueEnabled(catalogue);
     session.open(fixture.location());
     ready(pump, session);
@@ -629,24 +722,32 @@ namespace {
     block(true);
     session.refresh();
     ready(pump, session);
-    const auto notify = [&](std::string_view name, GFileMonitorEvent event, const char* other = nullptr) {
+    const auto notify = [&](std::string_view name, GFileMonitorEvent event, bool expectPublish,
+                            const char* other = nullptr) {
       const auto file = luciole::gioFile(Location::fromPath((fixture.path / name).native()));
       const auto target =
           other ? luciole::gioFile(Location::fromPath((fixture.path / other).native())) : luciole::GioPtr<GFile>{};
       const auto generation = session.snapshot().generation;
+      const auto before = scans;
       block(false);
       g_file_monitor_emit_event(capture.monitor.get(), file.get(), target.get(), event);
       block(true);
-      pump.until([&] {
-        return session.snapshot().generation > generation && session.snapshot().status == DirectoryStatus::Ready;
-      });
+      session.setUpdatesDeferred(false);
+      if (expectPublish) {
+        pump.until([&] {
+          return session.snapshot().generation > generation && session.snapshot().status == DirectoryStatus::Ready;
+        });
+      } else {
+        pump.until([&] { return scans > before; });
+        TEST_CHECK(session.snapshot().generation == generation && session.snapshot().status == DirectoryStatus::Ready);
+      }
     };
 
     fs::create_directory(fixture.path / "created");
     session.refresh();
     ready(pump, session);
     const auto created = entry(session, "created").id;
-    notify("created", G_FILE_MONITOR_EVENT_CREATED);
+    notify("created", G_FILE_MONITOR_EVENT_CREATED, false);
     TEST_CHECK(entry(session, "created").id == created);
 
     fs::create_directory(incoming.path / "moved");
@@ -654,12 +755,21 @@ namespace {
     session.refresh();
     ready(pump, session);
     const auto moved = entry(session, "moved").id;
-    notify("moved", G_FILE_MONITOR_EVENT_MOVED_IN);
+    notify("moved", G_FILE_MONITOR_EVENT_MOVED_IN, false);
     TEST_CHECK(entry(session, "moved").id == moved);
     fs::create_directory(incoming.path / "replacement");
     fs::rename(incoming.path / "replacement", fixture.path / "moved");
-    notify("moved", G_FILE_MONITOR_EVENT_MOVED_IN);
+    notify("moved", G_FILE_MONITOR_EVENT_MOVED_IN, true);
     TEST_CHECK(entry(session, "moved").id != moved);
+
+    // A file that came and went without changing the listing leaves no trace on a later addition of the same name.
+    notify("transient", G_FILE_MONITOR_EVENT_DELETED, false);
+    fs::create_directory(fixture.path / "transient");
+    session.refresh();
+    ready(pump, session);
+    const auto transient = entry(session, "transient").id;
+    notify("transient", G_FILE_MONITOR_EVENT_CREATED, false);
+    TEST_CHECK(entry(session, "transient").id == transient);
 
     fixture.write("unannounced");
     session.refresh();
@@ -667,9 +777,20 @@ namespace {
     const auto unannounced = entry(session, "unannounced").id;
     fixture.write("replacement", "new contents");
     fs::rename(fixture.path / "replacement", fixture.path / "unannounced");
-    notify("replacement", G_FILE_MONITOR_EVENT_RENAMED, "unannounced");
+    notify("replacement", G_FILE_MONITOR_EVENT_RENAMED, true, "unannounced");
     TEST_CHECK(entry(session, "unannounced").id != unannounced);
     TEST_CHECK(entry(session, "unannounced").size == 12);
+
+    if (!catalogue) {
+      // A deferred duplicate event can interrupt the first content-type read.
+      fixture.write("picture", std::string("\x89PNG\r\n\x1a\n", 8) + std::string(64, '\0'));
+      session.refresh();
+      pump.until([&] { return session.snapshot().contentTypesPending; });
+      session.setUpdatesDeferred(true);
+      notify("picture", G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT, false);
+      ready(pump, session);
+      TEST_CHECK(entry(session, "picture").contentType == "image/png");
+    }
   }
 
   void testErrorsAndEmpty(Pump& pump) {
@@ -804,6 +925,7 @@ namespace {
           && !session.snapshot().metadata.filesystem.freeBytes.has_value()
           && unknown(session.snapshot().metadata.access)
           && unknown(entry(session, "plain").access)) {
+        TEST_CHECK(session.snapshot().metadata.filesystem.readOnly == false);
         invalidated = true;
       }
     });
@@ -1964,6 +2086,7 @@ int main() {
     testSearchSnapshotOwnership(pump);
     testGenerationAndLifetime(pump);
     testChangesDuringLoading(pump);
+    testSilentMonitorRescans(pump);
     testLateAdditionNotifications(pump, true);
     testLateAdditionNotifications(pump, false);
     testErrorsAndEmpty(pump);

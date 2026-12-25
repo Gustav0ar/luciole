@@ -266,7 +266,7 @@
   },
   "app": {
     "limit": {
-      "pages": "O limite de páginas do navegador foi atingido.",
+      "pages": "Limite de páginas do navegador atingido.",
       "tabs": "Feche uma aba antes de abrir outra.",
       "tabs-window": "Feche uma aba antes de abrir outra janela.",
       "windows": "O limite de oito janelas foi atingido."
@@ -351,6 +351,7 @@
     "error": {
       "backend-failed": "A infraestrutura de arquivos compactados falhou.",
       "cancelled": "Operação de arquivo cancelada.",
+      "damaged": "O arquivo compactado está danificado ou incompleto.",
       "expanded-size-limit": "O arquivo compactado excede o limite de tamanho expandido.",
       "extract-start-failed": "Não foi possível iniciar a extração.",
       "item-open-failed": "Não foi possível abrir o item do arquivo compactado",
@@ -2258,6 +2259,10 @@
       "hint": "Por exemplo: foot ou kitty. Deixe em branco para usar $TERMINAL e depois descoberta automática.",
       "label": "Comando do terminal"
     },
+    "thumbnail-checkerboard": {
+      "hint": "Mostrar o padrão quadriculado atrás de áreas transparentes de miniaturas",
+      "label": "Transparência do Padrão Quadriculado"
+    },
     "thumbnail-size-limit": {
       "hint": "Arquivos maiores não geram miniaturas; vídeo e áudio não são limitados",
       "label": "Limite de tamanho de origem das miniaturas"
@@ -3006,6 +3011,7 @@
       "remove-merged-failed": "Não foi possível remover a pasta de origem mesclada vazia",
       "remove-staging-failed": "Não foi possível remover o diretório temporário antes da mesclagem: {name}",
       "replace-removes-source": "A substituição removeria a origem da transferência.",
+      "replace-unsupported": "Este sistema de arquivos não pode ter seus itens substituídos de forma segura. Escolha Manter Ambos ou Ignorar.",
       "source-changed": "A pasta de origem mudou.",
       "source-replaced": "A pasta de origem foi movida ou substituída.",
       "special-file": "Arquivos especiais não podem ser transferidos.",

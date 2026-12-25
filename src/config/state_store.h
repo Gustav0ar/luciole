@@ -30,9 +30,17 @@ namespace luciole {
     bool operator==(const SavedTab&) const = default;
   };
 
+  // Split windows store the left tabs followed by the right tabs. All indices refer to that list.
+  struct SavedSplit {
+    std::size_t firstSecondary = 0;
+    std::size_t otherTab = 0;
+    bool operator==(const SavedSplit&) const = default;
+  };
+
   struct SavedWindow {
     std::vector<SavedTab> tabs;
     std::size_t activeTab = 0;
+    std::optional<SavedSplit> split = std::nullopt;
     bool operator==(const SavedWindow&) const = default;
   };
 

@@ -166,17 +166,13 @@ namespace {
     if (const auto state = writable(c); !state.enabled) {
       return state;
     }
-    if (r.folder != luciole::Location::trash() || !c.query.empty() || !ready(c)) {
+    if (r.folder != luciole::Location::trash() || !ready(c) || !all(c, r, [](const DirectoryEntry& entry) {
+          return entry.location().parent() == luciole::Location::trash();
+        })) {
       return unavailable("actions.trash.needs-trashed");
     }
     if (!all(c, r, [](const DirectoryEntry& entry) {
-          const auto location = entry.location();
-          const auto parent = location.parent();
-          return location.isTrash()
-              && parent
-              && *parent == luciole::Location::trash()
-              && entry.identity().has_value()
-              && entry.access.remove.value_or(true);
+          return entry.identity().has_value() && entry.access.remove.value_or(true);
         })) {
       return unavailable("actions.trash.provider-denied");
     }
@@ -269,7 +265,16 @@ namespace {
         "actions.scripts.native-files-only"
     );
   }
-  State containing(const C&, const R& r) { return require(single(r), "actions.selection.needs-one"); }
+  State containing(const C&, const R& r) {
+    if (!single(r)) {
+      return unavailable("actions.selection.needs-one");
+    }
+    // Opening the parent also leaves an active search or current-folder filter.
+    return require(
+        !r.query.empty() || (r.folder && r.folder->isRecent()) || r.targets.front().location.parent() != r.folder,
+        "actions.open.already-in-folder"
+    );
+  }
   State linkTarget(const C& c, const R& r) {
     return require(
         single(r) && c.model.entry(r.targets.front().id)->symlink && !r.targets.front().location.isTrash(),
@@ -631,6 +636,7 @@ namespace {
       {.action = A::ContainingFolder,
        .labelKey = "actions.open.containing-folder",
        .glyph = "focus-2",
+       .keybind = K::ContainingFolder,
        .scope = S::Targets,
        .rule = containing},
       {.action = A::OriginalLocation,

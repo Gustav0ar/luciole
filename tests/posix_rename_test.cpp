@@ -111,14 +111,33 @@ namespace {
     struct stat item{}, target{};
     TEST_CHECK(::lstat((f.root / "stage/item").c_str(), &item) == 0);
     TEST_CHECK(::lstat((f.root / "target").c_str(), &target) == 0);
-    TEST_CHECK(luciole::renameNoReplace(stage.get(), "item", root.get(), "vacant") == -1 && errno == error);
-    TEST_CHECK(luciole::renameNoReplace(stage.get(), "item", root.get(), "target") == -1 && errno == error);
+    // Exchange has no emulation; no-replace never touches an existing name.
     TEST_CHECK(luciole::renameExchange(stage.get(), "item", root.get(), "target") == -1 && errno == error);
-    TEST_CHECK(!fs::exists(f.root / "vacant"));
+    TEST_CHECK(luciole::renameNoReplace(stage.get(), "item", root.get(), "target") == -1 && errno == EEXIST);
     TEST_CHECK(read(f.root / "stage/item") == "new" && read(f.root / "target") == "old");
     struct stat after{};
-    TEST_CHECK(::lstat((f.root / "stage/item").c_str(), &after) == 0 && luciole::sameFileRevision(item, after));
     TEST_CHECK(::lstat((f.root / "target").c_str(), &after) == 0 && luciole::sameFileRevision(target, after));
+    TEST_CHECK(::lstat((f.root / "stage/item").c_str(), &after) == 0 && after.st_nlink == 1);
+    // A file keeps its inode and contents under the new name, and no placeholder stays behind.
+    TEST_CHECK(luciole::renameNoReplace(stage.get(), "item", root.get(), "vacant") == 0);
+    TEST_CHECK(!fs::exists(f.root / "stage/item") && read(f.root / "vacant") == "new");
+    TEST_CHECK(::lstat((f.root / "vacant").c_str(), &after) == 0 && luciole::sameRenamedRevision(item, after));
+    // A folder moves whole, but never onto a file or a folder, empty or not.
+    fs::create_directories(f.root / "folder/inner");
+    write(f.root / "folder/inner/data", "payload");
+    fs::create_directories(f.root / "full/kept");
+    fs::create_directory(f.root / "empty");
+    for (const char* taken : {"target", "full", "empty"}) {
+      TEST_CHECK(luciole::renameNoReplace(root.get(), "folder", stage.get(), "x") == 0);
+      TEST_CHECK(luciole::renameNoReplace(stage.get(), "x", root.get(), taken) == -1 && errno == EEXIST);
+      TEST_CHECK(luciole::renameNoReplace(stage.get(), "x", root.get(), "folder") == 0);
+    }
+    TEST_CHECK(read(f.root / "folder/inner/data") == "payload" && read(f.root / "target") == "old");
+    TEST_CHECK(fs::exists(f.root / "full/kept") && fs::is_empty(f.root / "empty"));
+    // A rename the kernel refuses removes its placeholder: a folder cannot move into itself.
+    const auto inner = f.open("folder/inner");
+    TEST_CHECK(luciole::renameNoReplace(root.get(), "folder", inner.get(), "loop") == -1 && errno == EINVAL);
+    TEST_CHECK(!fs::exists(f.root / "folder/inner/loop") && read(f.root / "folder/inner/data") == "payload");
     TEST_CHECK(noExchangeTemporaries(f.root));
   }
 

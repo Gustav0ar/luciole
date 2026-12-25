@@ -308,7 +308,20 @@ void FilePreviewView::sync(
   m_page->setParticipatesInLayout(page);
   m_details->setVisible(entry.has_value());
   m_details->setParticipatesInLayout(entry.has_value());
-  metadata.insert(metadata.end(), snapshot.metadata.begin(), snapshot.metadata.end());
+  const std::string_view kind =
+      entry && entry->contentType ? std::string_view(*entry->contentType) : std::string_view();
+  const bool media = kind.starts_with("image/") || kind.starts_with("video/") || kind.starts_with("audio/");
+  if (snapshot.metadataPending && media) {
+    for (auto field : m_settledProbe) {
+      field.value = "…";
+      metadata.push_back(std::move(field));
+    }
+  } else {
+    metadata.insert(metadata.end(), snapshot.metadata.begin(), snapshot.metadata.end());
+    if (media) {
+      m_settledProbe = snapshot.metadata;
+    }
+  }
   metadata.insert(metadata.end(), fileFacts.begin(), fileFacts.end());
   // The table sits inside the Details card, which pads it on both sides.
   m_metadata->sync(metadata, std::max(40.0F, budget - Style::spaceMd * 2), true);

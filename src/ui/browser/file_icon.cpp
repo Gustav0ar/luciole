@@ -67,14 +67,15 @@ void luciole::FileIcon::bind(const FileIconSource& source, ColorSpec foreground)
   m_foreground = foreground;
   markLayoutDirty();
 }
-void luciole::FileIcon::bindFile(const DirectoryEntry& entry, ColorSpec foreground) {
+void luciole::FileIcon::bindFile(const DirectoryEntry& entry, ColorSpec foreground, bool refreshing) {
   const bool sameEntry = m_thumbnailSource
       && entry.id == m_thumbnailSource->id
       && entry.location() == m_thumbnailSource->location()
       && entry.type == m_thumbnailSource->type
       && entry.symlink == m_thumbnailSource->symlink
       && entry.linksToDirectory == m_thumbnailSource->linksToDirectory;
-  const bool pendingChanged = std::exchange(m_metadataPending, entry.metadataPending) != entry.metadataPending;
+  const bool pending = entry.metadataPending || refreshing;
+  const bool pendingChanged = std::exchange(m_metadataPending, pending) != pending;
   // A catalogue rescan temporarily loses facts, not the identity of the bound row. Keep its last artwork, but
   // wait for fresh facts before requesting a thumbnail again.
   if (entry.metadataPending && sameEntry && !m_thumbnailSource->metadataPending && !m_thumbnailSource->metadataFailed) {
@@ -114,6 +115,13 @@ void luciole::FileIcon::setEmblems(bool link, bool readOnly) {
   if (m_linkEmblem->visible() != link || m_readOnlyEmblem->visible() != readOnly) {
     m_linkEmblem->setVisible(link);
     m_readOnlyEmblem->setVisible(readOnly);
+    markLayoutDirty();
+  }
+}
+void luciole::FileIcon::setCheckerboard(bool enabled) {
+  if (m_checkerboardEnabled != enabled) {
+    m_checkerboardEnabled = enabled;
+    m_requestedPixels.reset(); // Re-run updateArtwork so the backdrop follows the setting.
     markLayoutDirty();
   }
 }
@@ -200,7 +208,8 @@ void luciole::FileIcon::updateArtwork(const std::shared_ptr<const FileIconImage>
 
   if (!sameItem || asset->pixels != m_requestedPixels) {
     m_pendingTexture.reset();
-    m_requestedCheckerboard = asset == m_thumbnail && !asset->symbolic && asset->hasTransparency;
+    m_requestedCheckerboard =
+        m_checkerboardEnabled && asset == m_thumbnail && !asset->symbolic && asset->hasTransparency;
 
     const PreparedTextureRequest request{
         .source = asset->sourceKey, .revision = asset->revision, .mipmap = m_previewHeight > 0
@@ -308,31 +317,32 @@ void luciole::FileIcon::doLayout(Renderer& renderer) {
     return;
   }
   const int pixels = static_cast<int>(std::ceil(m_size * renderer.renderScale()));
-  if (m_thumbnails && m_metadataPending) {
-    // Retain only an existing live cache lease. Policy changes, explicit eviction and confirmed source changes
-    // still retire it, and no new decode uses the previous facts while the listing is pending.
-    if (m_thumbnail && !m_thumbnails->touch(m_thumbnail, m_thumbnailVisible)) {
-      m_thumbnail.reset();
-      m_thumbnailPixels = 0;
-    }
-  } else if (
-      m_thumbnails
+  if (m_thumbnails
       && m_thumbnailSource
       && m_thumbnailSource->type == luciole::FileType::Regular
       && !m_thumbnailSource->symlink
       && m_thumbnailSource->modifiedSeconds
-  ) {
-    if (pixels != m_thumbnailPixels || !m_thumbnails->touch(m_thumbnail, m_thumbnailVisible)) {
-      m_thumbnail = m_thumbnails->request(*m_thumbnailSource, pixels, m_thumbnailVisible);
+      && (pixels != m_thumbnailPixels || !m_thumbnails->touch(m_thumbnail, true))) {
+    if (!m_metadataPending) {
+      m_thumbnail = m_thumbnails->request(*m_thumbnailSource, pixels);
       m_thumbnailPixels = pixels;
+    } else if (auto exact = m_thumbnails->prepared(*m_thumbnailSource, pixels)) {
+      // Until fresh facts arrive, reuse the old row's exact texture without starting a decode.
+      m_thumbnail = std::move(exact);
+      m_thumbnailPixels = pixels;
+    } else if (!m_thumbnails->touch(m_thumbnail, true)) {
+      m_thumbnail.reset();
     }
+    // A live thumbnail of another size stays with its old m_thumbnailPixels, so fresh facts request the new size.
   }
-  const auto asset = m_prepared && m_prepared->pixels            ? m_prepared
-      : m_thumbnailVisible && m_thumbnail && m_thumbnail->pixels ? m_thumbnail
-                                                                 : m_cache.request(m_source, pixels);
+  const bool sameItem = !std::exchange(m_newItem, false);
+  const bool waitingForThumbnail = sameItem && m_texture.texture().valid() && m_thumbnail && !m_thumbnail->ready;
+  const auto asset = m_prepared && m_prepared->pixels               ? m_prepared
+      : m_thumbnail && (m_thumbnail->pixels || waitingForThumbnail) ? m_thumbnail
+                                                                    : m_cache.request(m_source, pixels);
   m_asset = asset;
   // While the cell still shows the same item, its current artwork stays up until the replacement can be drawn.
-  updateArtwork(asset, !std::exchange(m_newItem, false));
+  updateArtwork(asset, sameItem);
   updateCheckerboard();
   const bool checkerReady = m_checkerTexture.empty() || m_checkerTexture.failed() || m_checkerTexture.texture().valid();
   if (m_pendingTexture.failed()) {

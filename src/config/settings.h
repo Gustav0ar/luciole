@@ -2,6 +2,7 @@
 
 #include "config/diagnostic.h"
 #include "config/keybinds.h"
+#include "fs/archive_type.h"
 #include "fs/atomic_file.h"
 #include "model/directory_options.h"
 #include "model/thumbnail_options.h"
@@ -25,16 +26,20 @@ namespace luciole {
     bool alwaysShowFullPath = false;
     bool singleClickLocationEdit = false;
     bool browseArchives = true; // Open browses archives in Luciole instead of the default application.
+    ArchiveFormat archiveFormat = ArchiveFormat::Zip;
+    ArchiveCompressionLevel archiveCompressionLevel = ArchiveCompressionLevel::Balanced;
     bool confirmPermanentDeletion = true;
     bool confirmDriveRemoval = true;
     bool showPermanentDeletion = false;
     bool switchToNewTab = true;
+    bool tabsPerPane = true;
     bool restoreLastWindow = false;
     bool singleWindow = false;
     ViewMode viewMode = ViewMode::List;
     bool rememberFolderViews = false; // Sort and view mode changes apply to the current folder only.
     bool showHidden = false;
     bool showBackups = true;
+    bool showFileTooltips = true;
     bool alwaysShowTabBar = true;
     bool centerTabs = false;
     bool alwaysShowStatusBar = false;
@@ -112,10 +117,13 @@ namespace luciole {
     AlwaysShowFullPath,
     SingleClickLocationEdit,
     BrowseArchives,
+    ArchiveFormat,
+    ArchiveCompressionLevel,
     ConfirmPermanentDeletion,
     ConfirmDriveRemoval,
     ShowPermanentDeletion,
     SwitchToNewTab,
+    TabsPerPane,
     RestoreLastWindow,
     SingleWindow,
     ShowHidden,
@@ -159,6 +167,8 @@ namespace luciole {
     ShowModifiedCaption,
     ShowEmblems,
     SelectionGutters,
+    ShowFileTooltips,
+    ThumbnailCheckerboard,
     SidebarWidth,
     ShowSidebar,
     SidebarTree,
@@ -239,10 +249,15 @@ namespace luciole {
     static constexpr PreferenceKey<bool> AlwaysShowFullPath{Id::AlwaysShowFullPath};
     static constexpr PreferenceKey<bool> SingleClickLocationEdit{Id::SingleClickLocationEdit};
     static constexpr PreferenceKey<bool> BrowseArchives{Id::BrowseArchives};
+    static constexpr PreferenceKey<luciole::ArchiveFormat> ArchiveFormat{Id::ArchiveFormat};
+    static constexpr PreferenceKey<luciole::ArchiveCompressionLevel> ArchiveCompressionLevel{
+        Id::ArchiveCompressionLevel
+    };
     static constexpr PreferenceKey<bool> ConfirmPermanentDeletion{Id::ConfirmPermanentDeletion};
     static constexpr PreferenceKey<bool> ConfirmDriveRemoval{Id::ConfirmDriveRemoval};
     static constexpr PreferenceKey<bool> ShowPermanentDeletion{Id::ShowPermanentDeletion};
     static constexpr PreferenceKey<bool> SwitchToNewTab{Id::SwitchToNewTab};
+    static constexpr PreferenceKey<bool> TabsPerPane{Id::TabsPerPane};
     static constexpr PreferenceKey<bool> RestoreLastWindow{Id::RestoreLastWindow};
     static constexpr PreferenceKey<bool> SingleWindow{Id::SingleWindow};
     static constexpr PreferenceKey<bool> ShowHidden{Id::ShowHidden};
@@ -286,6 +301,8 @@ namespace luciole {
     static constexpr PreferenceKey<bool> ShowModifiedCaption{Id::ShowModifiedCaption};
     static constexpr PreferenceKey<bool> ShowEmblems{Id::ShowEmblems};
     static constexpr PreferenceKey<bool> SelectionGutters{Id::SelectionGutters};
+    static constexpr PreferenceKey<bool> ThumbnailCheckerboard{Id::ThumbnailCheckerboard};
+    static constexpr PreferenceKey<bool> ShowFileTooltips{Id::ShowFileTooltips};
     static constexpr PreferenceKey<int> SidebarWidth{Id::SidebarWidth};
     static constexpr PreferenceKey<bool> ShowSidebar{Id::ShowSidebar};
     static constexpr PreferenceKey<bool> SidebarTree{Id::SidebarTree};
@@ -363,7 +380,8 @@ namespace luciole {
     std::variant<
         std::monostate, bool, int, double, SortField, Grouping, ViewMode, ViewDensity, FilenameTruncation, DateFormat,
         TimeFormat, DetailsColumnOrder, ToolbarOrder, ActivationMode, TypingMode, DropAction, ThumbnailPolicy,
-        ChooserStartFolder, ColorScheme, OperationsButton, std::string, KeybindConfig>
+        ChooserStartFolder, ColorScheme, OperationsButton, ArchiveFormat, ArchiveCompressionLevel, std::string,
+        KeybindConfig>
         m_value;
   };
 

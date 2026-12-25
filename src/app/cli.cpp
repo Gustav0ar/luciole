@@ -15,7 +15,7 @@
 namespace {
 
   constexpr std::string_view kHelp =
-      R"(Usage: luciole [--] [directory | archive]
+      R"(Usage: luciole [--new-window] [--] [directory | archive]
        luciole -h | --help | -v | --version
        luciole completions <shell>
        luciole config validate <file>
@@ -24,6 +24,8 @@ Open Luciole in Home, browse one directory path or URI, or open one archive's
 folder and browse the archive.
 
 Options:
+  --new-window           Open a fresh window without restoring tabs (Home by default)
+                         In Single Window mode, open a new tab in the existing window
   -h, --help             Show this help
   -v, --version          Show version and build revision
   completions <shell>    Print bash, zsh, or fish shell completions
@@ -88,6 +90,13 @@ int luciole::runCli(std::span<const std::string_view> args) {
   }
   if (args.empty()) {
     return runApplication();
+  }
+  if (args.front() == "--new-window") {
+    args = args.subspan(1);
+    if (args.empty()) {
+      // An explicit location skips session restore and opens a tab instead of just raising a single window.
+      return runApplication("~");
+    }
   }
   if (args.size() == 1 && !args.front().starts_with('-') && args.front() != "config" && args.front() != "completions") {
     return runApplication(std::string(args.front()));

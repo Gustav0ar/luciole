@@ -207,7 +207,8 @@ public:
   // Moves the page to another window: its surface and that window's input dispatcher.
   void rebind(luciole::WindowSurface& surface, InputDispatcher& dispatcher);
   // `roundCorner`: this pane starts the content plane beside the sidebar and rounds its top-left corner.
-  void prepare(LayoutRect bounds, bool active, bool roundCorner);
+  void prepare(LayoutRect bounds, bool active, bool roundCorner, bool showTabs = false);
+  LayoutRect paneTabBounds() const;
   void deactivate();
   void hide();
   void mount(Node& host);
@@ -522,7 +523,7 @@ private:
                               m_dragDrop};
   DragDropController m_dragDrop{*this,   m_connection, m_pins,    m_transferController, m_thumbnails,
                                 m_icons, m_miller,     m_sidebar, m_locationBar};
-  ArchiveController m_archiveController{*this, m_launcher, m_icons, m_connection, m_dragDrop};
+  ArchiveController m_archiveController{*this, m_launcher, m_icons, m_connection, m_dragDrop, m_preferences};
   FileKeyboardController m_fileKeys{*this, m_textInput, m_miller, m_menuController, m_locationBar, m_statusBar};
   StatusBarController m_statusBar{*this, m_animations, m_pins, m_settingsController, m_fileKeys};
   std::size_t m_gridZoom = 1;

@@ -89,6 +89,13 @@ namespace luciole {
   // "-part"s removed so "phone-samsung-galaxy-s" maps as "phone". Empty for any other name.
   std::string_view deviceGlyph(std::string_view iconName);
 
+  // Which drives a usage refresh queries. Local leaves out network shares and phones, where a query costs a round trip,
+  // and automounts, where a repeated query stops idle expiry.
+  enum class DriveUsageScope : std::uint8_t { All, Local };
+
+  // Whether DriveUsageScope::Local includes a mounted drive.
+  bool localUsageQuery(const Drive& drive, std::span<const MountedFilesystem> mounted);
+
   // Main-context view of GIO's volume monitor. Callbacks run on the main context and must not throw.
   class DriveMonitor {
   public:
@@ -105,8 +112,9 @@ namespace luciole {
     const std::vector<Drive>& drives() const;
     const Drive* find(const std::string& key) const;
     void setChangedCallback(std::function<void()> callback);
-    // Re-queries usage of every mounted drive asynchronously; a drive with a query in flight is skipped.
-    void refreshUsage();
+    // Re-queries usage of the mounted drives in `scope` asynchronously. For a drive with a query in flight, All queries
+    // it once more afterwards and Local skips it.
+    void refreshUsage(DriveUsageScope scope = DriveUsageScope::All);
     // Runs on the main context when a drive's usage changes. Must not throw.
     void setUsageChangedCallback(std::function<void()> callback);
     // Mounts the drive if needed; done receives the root, or an error message.

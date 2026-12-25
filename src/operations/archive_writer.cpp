@@ -191,9 +191,13 @@ namespace {
   };
   void compressItem(
       int parent, const std::string& name, const std::string& path, Writer& writer, std::set<std::string>& names,
-      unsigned depth
+      unsigned depth, const struct stat& stage
   ) {
     auto& work = writer.work;
+    const auto before = statAt(parent, name);
+    if (sameIdentity(before, stage)) {
+      return;
+    }
     work.item();
     if (depth > work.limits.maxDepth || path.size() > 4096 || !names.insert(path).second) {
       throwFileError(FileErrorKind::Unsupported, i18n::tr("archive.writer.paths-invalid"));
@@ -203,7 +207,6 @@ namespace {
       throwFileError(FileErrorKind::Unsupported, i18n::tr("archive.writer.name-metadata-limit"));
     }
     writer.metadataBytes += path.size();
-    const auto before = statAt(parent, name);
     const std::unique_ptr<struct archive_entry, decltype(&archive_entry_free)> entry(
         archive_entry_new(), &archive_entry_free
     );
@@ -222,7 +225,7 @@ namespace {
         auto childPath = path;
         childPath += '/';
         childPath += child;
-        compressItem(folder.get(), child, childPath, writer, names, depth + 1);
+        compressItem(folder.get(), child, childPath, writer, names, depth + 1, stage);
       });
       if (stamp(statFd(folder.get())) != stamp(before)) {
         throwFileError(FileErrorKind::Changed, i18n::tr("archive.writer.folder-changed"));
@@ -291,20 +294,23 @@ namespace {
   }
   void measureItem(
       int parent, const std::string& name, Work& work, std::uint64_t& bytes, std::size_t& count, bool& known,
-      unsigned depth
+      unsigned depth, const struct stat& stage
   ) {
     work.check();
+    const auto info = statAt(parent, name);
+    if (sameIdentity(info, stage)) {
+      return;
+    }
     if (depth > work.limits.maxDepth || count >= work.limits.maxEntries) {
       known = false;
       return;
     }
     ++count;
-    const auto info = statAt(parent, name);
     if (S_ISDIR(info.st_mode)) {
       const auto folder = opened(::openat(parent, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
       forEachChild(folder.get(), work, [&](const std::string& child) {
         if (known) {
-          measureItem(folder.get(), child, work, bytes, count, known, depth + 1);
+          measureItem(folder.get(), child, work, bytes, count, known, depth + 1, stage);
         }
       });
     } else if (S_ISREG(info.st_mode)) {
@@ -397,8 +403,10 @@ luciole::archive_work::Prepared luciole::archive_work::compress(
     throwFileError(FileErrorKind::Unsupported, i18n::tr("archive.writer.format-unavailable"));
   }
   const auto [parent, name] = destinationParts(destination);
-  (void)parent;
-  Stage stage;
+  Stage stage(parent);
+  const auto stageFolder = opened(::open(stage.path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  // Exclude this job's stage even through a destination alias; see testCompressionStorage.
+  const auto stageIdentity = statFd(stageFolder.get());
   const auto output = fs::path(stage.path) / name;
   std::uint64_t totalBytes = 0;
   std::size_t totalItems = 0;
@@ -409,7 +417,9 @@ luciole::archive_work::Prepared luciole::archive_work::compress(
     }
     const fs::path path(native(source));
     const auto inputParent = opened(::open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-    measureItem(inputParent.get(), path.filename().native(), work, totalBytes, totalItems, totalsKnown, 0);
+    measureItem(
+        inputParent.get(), path.filename().native(), work, totalBytes, totalItems, totalsKnown, 0, stageIdentity
+    );
   }
   if (totalsKnown) {
     progress.totalBytes.store(totalBytes);
@@ -423,7 +433,9 @@ luciole::archive_work::Prepared luciole::archive_work::compress(
     }
     const fs::path path(native(source));
     const auto inputParent = opened(::open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-    compressItem(inputParent.get(), path.filename().native(), path.filename().native(), writer, names, 0);
+    compressItem(
+        inputParent.get(), path.filename().native(), path.filename().native(), writer, names, 0, stageIdentity
+    );
   }
   requireArchive(archive_write_close(writer.value.get()), writer.value.get(), work);
   if (::fsync(writer.output.get()) != 0) {
@@ -436,6 +448,7 @@ luciole::archive_work::Prepared luciole::archive_work::compress(
       .catalog = {},
       .output = std::move(location),
       .expandedBytes = work.expanded,
-      .exported = {}
+      .exported = {},
+      .reviewLinks = {}
   };
 }

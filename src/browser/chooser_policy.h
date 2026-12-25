@@ -41,8 +41,9 @@ namespace luciole {
   // Replaces or appends `active`'s primary extension on `name` unless `name` already matches `active`.
   std::string
   applyChooserFilterExtension(std::string_view name, const FileFilter& active, std::span<const FileFilter> filters);
-  // Appends `active`'s primary extension when `name` has no extension of its own.
-  std::string completeChooserSaveName(std::string_view name, const FileFilter& active);
+  // Appends `active`'s primary extension unless `name` already has one known to `filters` or the MIME database.
+  std::string
+  completeChooserSaveName(std::string_view name, const FileFilter& active, std::span<const FileFilter> filters);
   // Index of the filter matching `name`'s extension: `active` when it has a concrete extension and matches, else the
   // narrowest such filter, else (with `allowWildcard`) the first matching filter without one; std::nullopt otherwise.
   std::optional<std::size_t> matchingChooserFilter(

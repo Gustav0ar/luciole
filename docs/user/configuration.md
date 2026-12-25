@@ -29,6 +29,7 @@ typing_mode = "search"
 drop_action = "menu"
 browse_archives = true
 switch_to_new_tab = true
+tabs_per_pane = true
 confirm_permanent_deletion = true
 confirm_drive_removal = true
 restore_last_window = false
@@ -75,10 +76,12 @@ All keys belong in `[browser]`. Dimensions are logical pixels. View, zoom, sorti
 | `show_modified_caption` | `false` | Modified-time caption in Grid view |
 | `show_emblems` | `true` | File emblems |
 | `selection_gutters` | `true` | Keep visible gaps between adjacent selected tiles; disable for one connected selection block |
+| `thumbnail_checkerboard` | `true` | Checkerboard behind transparent areas of image and SVG thumbnails |
+| `show_file_tooltips` | `true` | Name, type, size and modified date when hovering files in the views. Applies live |
 | `show_hidden` | `false` | Hidden entries |
 | `show_backups` | `true` | Non-directory backup names ending in `~` |
-| `always_show_tab_bar` | `true` | Keep the tab bar visible with a single tab |
-| `center_tabs` | `false` | Group tabs in the middle of the tab bar instead of at its leading edge |
+| `always_show_tab_bar` | `true` | Keep the tab bar visible in panes with a single tab |
+| `center_tabs` | `false` | Group tabs in the middle of each tab bar |
 | `always_show_status_bar` | `false` | Keep the status bar visible when idle, showing item count and free space |
 | `compact_menus` | `true` | Use shorter context menu rows with caption-size text; disabling adds padding and uses body-size text |
 | `context_menu_icons` | `true` | Show action icons at the start of context menu rows; disabling removes the icon column only |
@@ -103,12 +106,15 @@ All keys belong in `[browser]`. Dimensions are logical pixels. View, zoom, sorti
 | `always_show_full_path` | `false` | Show the current folder's absolute path or location URI in an editable field. Applies live |
 | `single_click_location_edit` | `false` | When breadcrumbs are shown, edit the path with a single click on the current breadcrumb or unused space |
 | `browse_archives` | `true` | Open browses supported archives in Luciole; `false` opens them in the default application. **Browse Archive** stays in the context menu |
+| `archive_format` | `"zip"` | `"zip"`, `"tar"`, `"tar_gzip"`, `"tar_bzip2"`, `"tar_zstd"`, `"tar_xz"` or `"seven_zip"`; the Compress dialog's starting format |
+| `archive_compression_level` | `"balanced"` | `"fast"`, `"balanced"` or `"maximum"`; the Compress dialog's starting preset |
 | `confirm_permanent_deletion` | `true` | Ask before permanently deleting, including `Shift+Delete` and selections in Trash; Empty Trash and unavailable-Trash selections always ask |
 | `confirm_drive_removal` | `true` | Ask before Safely Remove, Eject or Unmount from the sidebar or its context menu |
 | `show_permanent_deletion` | `false` | Also show Delete Permanently where Move to Trash is available; unavailable-Trash selections always offer Delete Permanently |
 | `switch_to_new_tab` | `true` | Switch to a folder opened in a new tab; disable to keep browsing the current tab |
+| `tabs_per_pane` | `true` | Give each split pane its own tabs. Set to `false` to [split individual tabs](tabs-and-windows.md#choose-how-tabs-and-split-view-work-together) |
 | `restore_last_window` | `false` | [Restore tabs and split panes](tabs-and-windows.md#restore-tabs) from the last closed window or the latest recovery save |
-| `single_window` | `false` | Keep one window: launches with a path and FileManager1 show-items requests open tabs in it, launches without a path raise it, New Window opens a tab, and tab-moving entries leave the menus |
+| `single_window` | `false` | Keep one window. Running `luciole` alone raises it. Launches with a path, FileManager1 show-items requests, New Window and `--new-window` open tabs. Tab-moving entries leave the menus. |
 | `terminal_command` | `""` | Terminal command with optional arguments, for example `"foot"`; empty uses `$TERMINAL`, then automatic discovery. See [Opening files](opening-files.md) |
 | `sort_by` | `"name"` | `"name"`, `"type"`, `"size"`, `"modified"`, `"accessed"`, `"created"`, `"owner"`, `"group"`, `"permissions"`, `"location"`, `"items"` |
 | `group_by` | `"none"` | `"none"`, `"type"`, `"modified"`; List/Grid headings, with sorting inside each group. Follows optional per-folder saving; Columns and file pickers stay ungrouped |
@@ -171,7 +177,7 @@ Name accepts `0` for automatic sizing or an integer from `160` through `16384`. 
 
 `"local"` skips network shares and FUSE mounts without a local disk, such as rclone, sshfs and gocryptfs. To get thumbnails on mounted shares such as `/mnt/media`, choose **Settings → Thumbnails → Show Thumbnails → All Locations**. Locations without a filesystem path stay cache-only; Luciole never downloads whole remote files for thumbnails.
 
-The size limit applies to image and PDF sources only. There is no pixel limit: the decoder's memory, CPU time and output limits decide, which admits phone photos up to about 200 megapixels. A video with an embedded cover image, such as one downloaded with `yt-dlp --embed-thumbnail`, shows that cover instead of a frame from the video. With `ffmpegthumbnailer` installed, new video thumbnails get its filmstrip edges; without it they stay plain. Transparent areas in file thumbnails show a checkerboard. Settings can inspect and clear the cache, and existing shared thumbnails are reused.
+The size limit applies to image and PDF sources only. There is no pixel limit: the decoder's memory, CPU time and output limits decide, which admits phone photos up to about 200 megapixels. A video with an embedded cover image, such as one downloaded with `yt-dlp --embed-thumbnail`, shows that cover instead of a frame from the video. With `ffmpegthumbnailer` installed, new video thumbnails get its filmstrip edges; without it they stay plain. Transparent areas in file thumbnails show a checkerboard unless `thumbnail_checkerboard` is off. Settings can inspect and clear the cache, and existing shared thumbnails are reused.
 
 ## Language
 

@@ -34,6 +34,8 @@ namespace luciole {
     bool canMerge = false;
     bool canApplyToAll = false;
     std::string scopeLabel;
+
+    bool involvesFolder() const { return sourceDirectory || destinationDirectory; }
   };
   struct TransferRequest {
     std::vector<Location> sources;

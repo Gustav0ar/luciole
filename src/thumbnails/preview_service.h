@@ -16,6 +16,8 @@ namespace luciole {
     std::shared_ptr<const FileIconImage> image;
     bool imageUpgradeFailed = false;
     MetadataFields metadata;
+    // The metadata probe hasn't answered yet so `metadata` is still incomplete.
+    bool metadataPending = false;
     FolderTotalsSnapshot totals;
   };
   // One current selection, at most one text worker and, when folder totals are enabled, one folder-totals walk for a

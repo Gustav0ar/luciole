@@ -1,6 +1,7 @@
 #include "app/page/browser_page.h"
 
 #include "app/startup_trace.h"
+#include "app/workspace_layout.h"
 #include "browser/action_registry.h"
 #include "browser/browser_controller.h"
 #include "browser/location_presentation.h"
@@ -902,7 +903,13 @@ void BrowserPage::rebind(luciole::WindowSurface& surface, InputDispatcher& dispa
   m_dispatcher = &dispatcher;
 }
 
-void BrowserPage::prepare(LayoutRect bounds, bool active, bool roundCorner) {
+LayoutRect BrowserPage::paneTabBounds() const {
+  float x = 0, y = 0;
+  Node::absolutePosition(m_paneTitle, x, y);
+  return {x, y + (m_paneTitle->height() - kTabStripHeight) * 0.5F, m_paneTitle->width(), kTabStripHeight};
+}
+
+void BrowserPage::prepare(LayoutRect bounds, bool active, bool roundCorner, bool showTabs) {
   m_pageBounds = bounds;
   if (!m_visible) {
     m_visible = true;
@@ -917,7 +924,7 @@ void BrowserPage::prepare(LayoutRect bounds, bool active, bool roundCorner) {
   const bool split = m_hasOther && m_hasOther();
   m_paneHeader->setVisible(split);
   m_paneHeader->setParticipatesInLayout(split);
-  m_paneTitle->setText(title());
+  m_paneTitle->setText(showTabs ? std::string{} : title());
   m_paneTitle->setColor(colorSpecFromRole(active ? ColorRole::Primary : ColorRole::OnSurfaceVariant));
   prepareFrame(true, true);
   stampFocusKeys(*m_root);
@@ -1227,7 +1234,11 @@ void BrowserPage::pointer(const PointerEvent& event) {
 }
 
 std::optional<luciole::FileTooltipTarget> BrowserPage::fileTooltipAt(float x, float y) const {
-  if (!m_visible || overlay() || m_renameController.editingFile() || m_sidebar.drawerContains(x, y)) {
+  if (!m_savedSettings.showFileTooltips
+      || !m_visible
+      || overlay()
+      || m_renameController.editingFile()
+      || m_sidebar.drawerContains(x, y)) {
     return std::nullopt;
   }
   const luciole::BrowserController* controller = &browser();
@@ -1457,6 +1468,10 @@ void BrowserPage::keyboard(const KeyboardEvent& event) {
     m_menuController.key(event);
     return;
   }
+  // A new tab is active before its first frame builds the scene these handlers use.
+  if (m_root == nullptr) {
+    return;
+  }
   if (m_archiveController.key(event) || m_diskUsageController.key(event)) {
     return;
   }
@@ -1544,7 +1559,7 @@ bool BrowserPage::shortcutKey(const KeyboardEvent& event) {
       && dispatchShortcut(
           event,
           {Action::CopyFiles, Action::CutFiles, Action::PasteFiles, Action::CopyTargetPath, Action::CopyTargetUri,
-           Action::ShowPreview, Action::Undo, Action::Redo}
+           Action::ContainingFolder, Action::ShowPreview, Action::Undo, Action::Redo}
       )) {
     return true;
   }
@@ -3253,6 +3268,9 @@ void BrowserPage::layoutFrame(Renderer& renderer) {
     m_root->arrange(renderer, {0, 0, static_cast<float>(m_surface->width()), static_cast<float>(m_surface->height())});
     m_body->arrange(renderer, m_pageBounds);
     m_detailsHeader.layoutHeader(renderer);
+  }
+  if (!m_miller.enabled()) {
+    (m_viewMode == luciole::ViewMode::Grid ? m_gridAdapter : m_listAdapter).finishLayout();
   }
   syncVisibleEntries();
   m_statusBar.arrange(renderer, m_pageBounds.width, m_pageBounds.height);

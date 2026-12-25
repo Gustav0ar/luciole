@@ -8,6 +8,7 @@
 #include "ui/controls/segmented.h"
 #include "ui/dialogs/dialog_chrome.h"
 
+#include <algorithm>
 #include <utility>
 
 ArchiveDialog::ArchiveDialog(
@@ -17,9 +18,10 @@ ArchiveDialog::ArchiveDialog(
         const std::string&
     )>
         submit,
-    std::function<void()> cancel, std::size_t archiveCount
+    std::function<void()> cancel, std::size_t archiveCount, luciole::ArchiveFormat format,
+    luciole::ArchiveCompressionLevel level
 )
-    : m_submit(std::move(submit)) {
+    : m_level(level), m_submit(std::move(submit)) {
   setDirection(FlexDirection::Vertical);
   setAlign(FlexAlign::Stretch);
   luciole::applyDialogStyle(*this);
@@ -38,6 +40,10 @@ ArchiveDialog::ArchiveDialog(
   scroll->content()->setAlign(FlexAlign::Stretch);
   auto body = ui::column({.align = FlexAlign::Stretch, .gap = Style::spaceSm});
   if (compress) {
+    const auto formats = luciole::archiveFormats();
+    const auto found = std::ranges::find(formats, format, &luciole::ArchiveFormatInfo::format);
+    m_format = found == formats.end() ? 0 : static_cast<std::size_t>(found - formats.begin());
+    name += formats[m_format].suffix;
     body->addChild(ui::label({.text = i18n::tr("archive.dialog.name-label")}));
     body->addChild(ui::input({.out = &m_name, .value = std::move(name), .onSubmit = [this](const std::string&) {
                                 this->submit();
@@ -49,6 +55,7 @@ ArchiveDialog::ArchiveDialog(
     body->addChild(
         ui::segmented(
             {.options = std::move(options),
+             .selectedIndex = m_format,
              .compact = true,
              .equalSegmentWidths = true,
              .onChange = [this](std::size_t index) {
@@ -81,14 +88,13 @@ ArchiveDialog::ArchiveDialog(
     compressionSection->addChild(
         ui::segmented(
             {.options = std::move(levelOptions),
-             .selectedIndex = static_cast<std::size_t>(luciole::ArchiveCompressionLevel::Balanced),
+             .selectedIndex = static_cast<std::size_t>(m_level),
              .compact = true,
              .equalSegmentWidths = true,
              .onChange = [this](std::size_t index) { m_level = static_cast<luciole::ArchiveCompressionLevel>(index); }}
         )
     );
     body->addChild(std::move(compressionSection));
-    const auto formats = luciole::archiveFormats();
     showCompression(m_format < formats.size() && luciole::archiveCompressionLevelAvailable(formats[m_format].format));
   }
   body->addChild(

@@ -38,6 +38,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         self.assertIn("Usage: luciole", help_result.stdout)
         self.assertIn("Open Luciole in Home", help_result.stdout)
+        self.assertIn("--new-window", help_result.stdout)
         self.assertEqual(help_result.stderr, "")
         self.assertEqual(self.invoke("-v").stdout, version.stdout)
         self.assertEqual(self.invoke("-h").stdout, help_result.stdout)
@@ -45,6 +46,10 @@ class CliTest(unittest.TestCase):
     def test_reject_invalid_argument_combinations(self):
         for args in (
             ("--unknown",),
+            ("--new-window", "--new-window"),
+            ("--new-window", "--help"),
+            ("--new-window", "--"),
+            ("--new-window", "first", "second"),
             ("--help", "--version"),
             ("--version", "extra"),
             ("completions",),
@@ -60,6 +65,7 @@ class CliTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertTrue(result.stderr.startswith("luciole:"))
+                self.assertNotIn("connect to Wayland", result.stderr)
 
     def test_completions_are_shell_specific(self):
         for shell, marker in (
@@ -71,6 +77,7 @@ class CliTest(unittest.TestCase):
                 result = self.invoke("completions", shell)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(marker, result.stdout)
+                self.assertIn("new-window", result.stdout)
                 self.assertEqual(result.stderr, "")
 
     def test_config_validation_is_headless_and_single_file(self):
@@ -92,7 +99,7 @@ class CliTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing.toml", result.stderr)
 
-    def test_bash_config_completion_preserves_spaces(self):
+    def test_bash_path_completion_preserves_spaces(self):
         available = subprocess.run(
             ["bash", "-c", "type compgen complete"], capture_output=True, text=True, check=False, timeout=5,
         )
@@ -103,19 +110,26 @@ class CliTest(unittest.TestCase):
         script = r'''
 source /dev/stdin
 compopt() { :; }
-COMP_WORDS=(luciole config validate "$1")
-COMP_CWORD=3
+COMP_WORDS=(luciole "$@")
+COMP_CWORD=$#
 _luciole
 printf '%s\n' "${COMPREPLY[@]}"
 '''
-        result = subprocess.run(
-            ["bash", "-c", script, "--", str(self.config_dir / "settings")],
-            input=self.invoke("completions", "bash").stdout,
-            capture_output=True, text=True, check=False, timeout=5,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, "")
-        self.assertEqual(result.stdout.splitlines(), [str(path)], result.stderr)
+        folder = self.config_dir / "folder with spaces"
+        folder.mkdir()
+        for args, target in (
+            (("config", "validate", str(self.config_dir / "settings")), path),
+            (("--new-window", str(self.config_dir / "folder")), folder),
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    ["bash", "-c", script, "--", *args],
+                    input=self.invoke("completions", "bash").stdout,
+                    capture_output=True, text=True, check=False, timeout=5,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(result.stdout.splitlines(), [str(target)], result.stderr)
 
     def test_invalid_startup_configuration_fails_before_wayland(self):
         directory = self.config_dir / "luciole"
@@ -150,10 +164,19 @@ printf '%s\n' "${COMPREPLY[@]}"
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
         self.assertIn("connect to Wayland", result.stderr)
-        for args in ((str(self.config_dir),), ("--", str(self.config_dir))):
-            result = self.invoke(*args)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("connect to Wayland", result.stderr)
+        for args in (
+            (str(self.config_dir),),
+            ("--", str(self.config_dir)),
+            ("--new-window",),
+            ("--new-window", str(self.config_dir)),
+            ("--new-window", self.config_dir.as_uri()),
+            ("--new-window", "--", "-folder"),
+            ("--", "--new-window"),
+        ):
+            with self.subTest(args=args):
+                result = self.invoke(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("connect to Wayland", result.stderr)
 
 
 if __name__ == "__main__":

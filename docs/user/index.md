@@ -24,4 +24,4 @@ Luciole is still in development; these guides describe what works today.
 
 ## Get help
 
-Report problems on the [issue tracker](https://github.com/noctalia-dev/luciole/issues) or ask on [Discord](https://discord.noctalia.dev). Include the Luciole version, your distribution and a small reproduction. For development, see [Contributing](../../CONTRIBUTING.md) and [Packaging](../../PACKAGING.md).
+Report problems on the [issue tracker](https://github.com/noctalia-dev/luciole/issues). Include the Luciole version, your distribution and a small reproduction. For development, see [Contributing](../../CONTRIBUTING.md) and [Packaging](../../PACKAGING.md).

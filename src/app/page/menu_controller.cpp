@@ -301,8 +301,7 @@ std::vector<ContextMenuControlEntry> MenuController::itemMenuEntries(const lucio
     add(Action::ExtractTo);
   }
   if (single != nullptr) {
-    // Opening the parent also leaves an active search or current-folder filter.
-    if (!request.query.empty() || singleLocation->parent() != model.snapshot().location) {
+    if (m_page.actionState(Action::ContainingFolder, request).enabled) {
       add(Action::ContainingFolder);
     }
     if (single->trashInfo().original) {
@@ -372,9 +371,10 @@ void MenuController::openFileMenu(std::optional<luciole::EntryId> id, float x, f
     }
   }
   auto entries = id ? itemMenuEntries(request) : folderMenuEntries(request);
-  const bool administratorShortcut = std::ranges::any_of(entries, [](const auto& entry) {
+  const bool wideShortcut = std::ranges::any_of(entries, [](const auto& entry) {
     return entry.shortcut
-        && (entry.id == luciole::ActionRegistry::menuId(Action::OpenAdmin)
+        && (entry.id == luciole::ActionRegistry::menuId(Action::ContainingFolder)
+            || entry.id == luciole::ActionRegistry::menuId(Action::OpenAdmin)
             || entry.id == luciole::ActionRegistry::menuId(Action::OpenCurrentAdmin)
             || entry.id == luciole::ActionRegistry::menuId(Action::LeaveAdmin));
   });
@@ -405,7 +405,7 @@ void MenuController::openFileMenu(std::optional<luciole::EntryId> id, float x, f
           m_page.dispatchAction(*browserAction, request);
         }
       },
-      {x, y, 1, 1}, false, administratorShortcut ? 352.0F : 264.0F
+      {x, y, 1, 1}, false, wideShortcut ? 352.0F : 264.0F
   );
   if (!m_menu) {
     return;

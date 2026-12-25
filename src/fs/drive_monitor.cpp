@@ -16,7 +16,6 @@
 #include <gio/gio.h>
 #include <gio/gunixmounts.h>
 #include <map>
-#include <set>
 #include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -304,7 +303,8 @@ struct luciole::DriveMonitor::State : std::enable_shared_from_this<State> {
   std::map<std::string, Handle> handles;
   std::function<void()> changed;
   std::function<void()> usageChanged;
-  std::set<std::string> usagePending;
+  // Drives with a usage query in flight; true when its answer may be out of date and the drive is queried once more.
+  std::map<std::string, bool> usagePending;
   GioPtr<GCancellable> cancellable{g_cancellable_new()};
 
   // "/" leads the list as File System; GIO's volume monitor never reports it.
@@ -574,6 +574,65 @@ struct luciole::DriveMonitor::State : std::enable_shared_from_this<State> {
       changed();
     }
   }
+
+  void queryUsage(const Drive& drive, bool repeatIfPending) {
+    struct Request {
+      std::weak_ptr<State> state;
+      std::string key;
+      Location root;
+    };
+    // Querying an automount's usage would keep the share active and stop idle expiry.
+    if (drive.activation || !drive.root) {
+      return;
+    }
+    const auto [pending, started] = usagePending.try_emplace(drive.key, false);
+    if (!started) {
+      pending->second = pending->second || repeatIfPending;
+      return;
+    }
+    const auto finished = [](GObject* source, GAsyncResult* result, gpointer data) {
+      const std::unique_ptr<Request> request(static_cast<Request*>(data));
+      GError* error = nullptr;
+      const GioPtr<GFileInfo> info(g_file_query_filesystem_info_finish(G_FILE(source), result, &error));
+      (void)errorText(error);
+      const auto state = request->state.lock();
+      if (!state) {
+        return;
+      }
+      const bool repeat = state->usagePending.extract(request->key).mapped();
+      std::optional<DriveUsage> usage;
+      if (info) {
+        const auto size = infoUint64(info.get(), G_FILE_ATTRIBUTE_FILESYSTEM_SIZE);
+        auto used = infoUint64(info.get(), G_FILE_ATTRIBUTE_FILESYSTEM_USED);
+        if (const auto free = infoUint64(info.get(), G_FILE_ATTRIBUTE_FILESYSTEM_FREE);
+            !used && size && free && *free <= *size) {
+          used = *size - *free;
+        }
+        if (size && *size > 0 && used) {
+          usage = DriveUsage{.used = std::min(*used, *size), .size = *size};
+        }
+      }
+      const auto drive = std::ranges::find(state->drives, request->key, &Drive::key);
+      if (drive == state->drives.end()) {
+        return;
+      }
+      if (repeat) {
+        state->queryUsage(*drive, false);
+      }
+      if (drive->root != request->root || drive->usage == usage) {
+        return;
+      }
+      drive->usage = usage;
+      if (state->usageChanged) {
+        state->usageChanged();
+      }
+    };
+    g_file_query_filesystem_info_async(
+        gioFile(*drive.root).get(),
+        G_FILE_ATTRIBUTE_FILESYSTEM_SIZE "," G_FILE_ATTRIBUTE_FILESYSTEM_USED "," G_FILE_ATTRIBUTE_FILESYSTEM_FREE,
+        G_PRIORITY_DEFAULT, nullptr, finished, new Request{weak_from_this(), drive.key, *drive.root}
+    );
+  }
 };
 
 luciole::DriveMonitor::DriveMonitor() : m_state(std::make_shared<State>()) {
@@ -637,55 +696,13 @@ void luciole::DriveMonitor::setUsageChangedCallback(std::function<void()> callba
   m_state->usageChanged = std::move(callback);
 }
 
-void luciole::DriveMonitor::refreshUsage() {
-  struct Request {
-    std::weak_ptr<State> state;
-    std::string key;
-    Location root;
-  };
-  const auto finished = [](GObject* source, GAsyncResult* result, gpointer data) {
-    const std::unique_ptr<Request> request(static_cast<Request*>(data));
-    GError* error = nullptr;
-    const GioPtr<GFileInfo> info(g_file_query_filesystem_info_finish(G_FILE(source), result, &error));
-    (void)errorText(error);
-    const auto state = request->state.lock();
-    if (!state) {
-      return;
-    }
-    state->usagePending.erase(request->key);
-    std::optional<DriveUsage> usage;
-    if (info) {
-      const auto size = infoUint64(info.get(), G_FILE_ATTRIBUTE_FILESYSTEM_SIZE);
-      auto used = infoUint64(info.get(), G_FILE_ATTRIBUTE_FILESYSTEM_USED);
-      if (const auto free = infoUint64(info.get(), G_FILE_ATTRIBUTE_FILESYSTEM_FREE);
-          !used && size && free && *free <= *size) {
-        used = *size - *free;
-      }
-      if (size && *size > 0 && used) {
-        usage = DriveUsage{.used = std::min(*used, *size), .size = *size};
-      }
-    }
-    const auto drive = std::ranges::find_if(state->drives, [&](const Drive& candidate) {
-      return candidate.key == request->key && candidate.root == request->root;
-    });
-    if (drive == state->drives.end() || drive->usage == usage) {
-      return;
-    }
-    drive->usage = usage;
-    if (state->usageChanged) {
-      state->usageChanged();
-    }
-  };
+void luciole::DriveMonitor::refreshUsage(DriveUsageScope scope) {
   for (const auto& drive : m_state->drives) {
-    // Querying an automount's usage would keep the share active and stop idle expiry.
-    if (drive.activation || !drive.root || !m_state->usagePending.insert(drive.key).second) {
+    if (scope == DriveUsageScope::Local && !localUsageQuery(drive, m_state->systemMounts.mountedFilesystems())) {
       continue;
     }
-    g_file_query_filesystem_info_async(
-        gioFile(*drive.root).get(),
-        G_FILE_ATTRIBUTE_FILESYSTEM_SIZE "," G_FILE_ATTRIBUTE_FILESYSTEM_USED "," G_FILE_ATTRIBUTE_FILESYSTEM_FREE,
-        G_PRIORITY_DEFAULT, nullptr, finished, new Request{m_state, drive.key, *drive.root}
-    );
+    // The next periodic refresh covers a Local one that finds a query in flight.
+    m_state->queryUsage(drive, scope == DriveUsageScope::All);
   }
 }
 
@@ -1136,6 +1153,17 @@ void luciole::mergeRemovableMounts(
         .kind = DriveKind::Removable,
     });
   }
+}
+
+bool luciole::localUsageQuery(const Drive& drive, std::span<const MountedFilesystem> mounted) {
+  const auto path = drive.root && drive.root->isNative() ? drive.root->nativePath() : std::nullopt;
+  if (!path || drive.kind == DriveKind::Network) {
+    return false;
+  }
+  // An active automount keeps its autofs entry below the file system mounted on it.
+  return std::ranges::none_of(mounted, [target = normalizeMountPath(*path)](const MountedFilesystem& entry) {
+    return entry.path == target && (entry.type == "autofs" || removableFilesystemType(entry.type));
+  });
 }
 
 luciole::DriveKind luciole::classifyDrive(const DriveClassification& input) {

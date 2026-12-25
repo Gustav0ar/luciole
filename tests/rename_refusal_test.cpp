@@ -2,6 +2,7 @@
 #include "fs/atomic_file.h"
 #include "operations/create_service.h"
 #include "operations/rename_service.h"
+#include "operations/transfer_copy.h"
 #include "operations/transfer_service.h"
 #include "operations/transfer_writeback.h"
 #include "test_check.h"
@@ -18,24 +19,8 @@
 #include <print>
 #include <string>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 #include <vector>
-
-namespace {
-  std::atomic<int> linkError{0};
-}
-
-// Model a fuseblk driver that also refuses hard links, independently of renameat2 support.
-extern "C" int linkat(int fromfd, const char* from, int tofd, const char* to, int flags) noexcept(
-    noexcept(::linkat(fromfd, from, tofd, to, flags))
-) {
-  if (const int error = linkError.load()) {
-    errno = error;
-    return -1;
-  }
-  return static_cast<int>(::syscall(SYS_linkat, fromfd, from, tofd, to, flags));
-}
 
 namespace {
   namespace fs = std::filesystem;
@@ -78,15 +63,15 @@ namespace {
     GlibPollSource m_source;
   };
 
+  // Creating and renaming publish through renameNoReplace(), which falls back when the mount refuses its flag.
   void testCreateAndRename(Pump& pump) {
     Fixture f;
     luciole::CreateService create;
-    TEST_CHECK(create.prepare(location(f.root), luciole::CreateKind::EmptyFile));
+    TEST_CHECK(create.prepare(location(f.root), luciole::CreateKind::Folder));
     pump.until([&] { return !create.busy(); });
-    TEST_CHECK(create.create("item"));
+    TEST_CHECK(create.create("folder"));
     pump.until([&] { return !create.busy(); });
-    TEST_CHECK(create.snapshot().status == luciole::CreateStatus::Error && !create.snapshot().receipt);
-    TEST_CHECK(fs::is_empty(f.root));
+    TEST_CHECK(create.snapshot().status == luciole::CreateStatus::Succeeded && fs::is_directory(f.root / "folder"));
 
     std::ofstream(f.root / "item") << "original";
     luciole::RenameService rename;
@@ -94,13 +79,16 @@ namespace {
     pump.until([&] { return !rename.busy(); });
     TEST_CHECK(rename.rename("renamed"));
     pump.until([&] { return !rename.busy(); });
-    TEST_CHECK(rename.snapshot().status == luciole::RenameStatus::Error && !rename.snapshot().receipt);
+    TEST_CHECK(rename.snapshot().status == luciole::RenameStatus::Succeeded);
+    TEST_CHECK(read(f.root / "renamed") == "original" && !fs::exists(f.root / "item"));
+    // Undo renames back through the same fallback.
+    TEST_CHECK(rename.replay(rename.takeReceipt()));
+    pump.until([&] { return !rename.busy(); });
     TEST_CHECK(read(f.root / "item") == "original" && !fs::exists(f.root / "renamed"));
   }
 
-  void testTransfer(
-      Pump& pump, luciole::TransferAction action, bool replace, const luciole::transfer::WritebackOps& ops = {}
-  ) {
+  // Replace needs an atomic exchange, which has no fallback; new names publish normally.
+  void testTransfer(Pump& pump, luciole::TransferAction action, bool replace) {
     Fixture f;
     const auto source = f.root / "item";
     const auto destination = f.root / "destination";
@@ -110,7 +98,7 @@ namespace {
     if (replace) {
       std::ofstream(target) << "previous";
     }
-    luciole::TransferService transfer(ops);
+    luciole::TransferService transfer;
     TEST_CHECK(transfer.start({{location(source)}, location(destination), action}));
     if (replace) {
       pump.until([&] { return transfer.conflict() || !transfer.busy(); });
@@ -118,121 +106,90 @@ namespace {
       TEST_CHECK(conflict && transfer.resolve(conflict->id, luciole::TransferConflictChoice::Replace));
     }
     pump.until([&] { return !transfer.busy(); });
-    TEST_CHECK(transfer.results().size() == 1 && transfer.results()[0].outcome == luciole::TransferOutcome::Failed);
-    TEST_CHECK(!transfer.receipt() && !transfer.copyReceipt());
-    TEST_CHECK(read(source) == "incoming");
+    TEST_CHECK(transfer.results().size() == 1);
+    const auto& result = transfer.results()[0];
     if (replace) {
-      TEST_CHECK(read(target) == "previous");
-      fs::remove(target);
-    }
-    TEST_CHECK(fs::is_empty(destination));
-  }
-
-  void testLinkedCopyHistory(Pump& pump, const luciole::transfer::WritebackOps& ops, bool application) {
-    Fixture f;
-    const auto source = f.root / "folder";
-    const auto destination = f.root / "destination";
-    fs::create_directories(source / "nested");
-    fs::create_directory(destination);
-    std::ofstream(source / "nested/data") << "payload";
-    std::ofstream(f.root / "efi.zip") << "archive";
-    luciole::TransferService transfer(ops);
-    if (application) {
-      transfer.useOperationHistory();
-      // One publication fits the 16,384-entry budget. Counting staging too would exhaust it.
-      for (int i = 0; i < 8192; ++i) {
-        std::ofstream(source / std::to_string(i)).close();
-      }
-    }
-    TEST_CHECK(transfer.start(
-        {{location(f.root / "efi.zip"), location(source)}, location(destination), luciole::TransferAction::Copy}
-    ));
-    pump.until([&] { return !transfer.busy(); });
-    TEST_CHECK(read(destination / "efi.zip") == "archive" && read(destination / "folder/nested/data") == "payload");
-    TEST_CHECK(transfer.copyReceipt() && transfer.replayCopy(transfer.copyReceipt()));
-    pump.until([&] { return !transfer.busy(); });
-    TEST_CHECK(fs::is_empty(destination) && transfer.copyReceipt());
-    TEST_CHECK(read(f.root / "efi.zip") == "archive" && read(source / "nested/data") == "payload");
-  }
-
-  void testRefusedFolderLinks(Pump& pump, const luciole::transfer::WritebackOps& ops) {
-    Fixture f;
-    const auto source = f.root / "folder";
-    fs::create_directories(source / "nested/empty");
-    std::ofstream(source / "nested/data") << "payload";
-    for (const int error : {EPERM, EOPNOTSUPP}) {
-      const auto destination = f.root / std::to_string(error);
-      fs::create_directory(destination);
-      luciole::TransferService transfer(ops);
-      linkError = error;
-      TEST_CHECK(transfer.start({{location(source)}, location(destination), luciole::TransferAction::Copy}));
-      pump.until([&] { return !transfer.busy(); });
-      linkError = 0;
-      const auto& result = transfer.results().front();
-      TEST_CHECK(result.outcome == luciole::TransferOutcome::Failed && result.retryable);
+      TEST_CHECK(result.outcome == luciole::TransferOutcome::Failed);
       TEST_CHECK(result.error && result.error->kind == luciole::FileErrorKind::Unsupported);
-      TEST_CHECK(!result.destination && !transfer.copyReceipt() && fs::is_empty(destination));
-      TEST_CHECK(read(source / "nested/data") == "payload");
-      TEST_CHECK(transfer.retryFailed());
-      pump.until([&] { return !transfer.busy(); });
-      TEST_CHECK(transfer.results().front().outcome == luciole::TransferOutcome::Copied);
-      TEST_CHECK(read(destination / "folder/nested/data") == "payload");
+      TEST_CHECK(read(source) == "incoming" && read(target) == "previous");
+      return;
     }
+    const bool move = action == luciole::TransferAction::Move;
+    TEST_CHECK(result.outcome == (move ? luciole::TransferOutcome::Moved : luciole::TransferOutcome::Copied));
+    TEST_CHECK(read(target) == "incoming" && fs::exists(source) != move);
   }
 
-  void testFuseBlockCopy(Pump& pump) {
+  // Moves and copies keep their Undo and Redo, which also publish through the fallback.
+  void testHistory(Pump& pump, luciole::TransferAction action) {
+    Fixture f;
+    const auto destination = f.root / "destination";
+    fs::create_directories(f.root / "folder/nested");
+    fs::create_directory(destination);
+    std::ofstream(f.root / "folder/nested/data") << "payload";
+    std::ofstream(f.root / "file") << "file";
+    const bool move = action == luciole::TransferAction::Move;
+    luciole::TransferService transfer;
+    transfer.useOperationHistory();
+    const auto run = [&](const auto& start) {
+      TEST_CHECK(start());
+      pump.until([&] { return !transfer.busy(); });
+      for (const auto& result : transfer.results()) {
+        TEST_CHECK(!result.error);
+      }
+    };
+    const auto published = [&] {
+      TEST_CHECK(read(destination / "folder/nested/data") == "payload" && read(destination / "file") == "file");
+      TEST_CHECK(fs::exists(f.root / "file") != move);
+    };
+    run([&] {
+      return transfer.start({{location(f.root / "folder"), location(f.root / "file")}, location(destination), action});
+    });
+    published();
+    run([&] { return move ? transfer.replay(transfer.receipt()) : transfer.replayCopy(transfer.copyReceipt()); });
+    TEST_CHECK(fs::is_empty(destination) && read(f.root / "folder/nested/data") == "payload");
+    run([&] { return move ? transfer.replay(transfer.receipt()) : transfer.replayCopy(transfer.copyReceipt()); });
+    published();
+  }
+
+  // NTFS refuses Windows-invalid names, so they are rewritten at every depth.
+  void testPortableNames(Pump& pump) {
+    Fixture f;
+    const auto destination = f.root / "destination";
+    fs::create_directory(destination);
+    struct statx mount{};
+    TEST_CHECK(::statx(AT_FDCWD, destination.c_str(), AT_STATX_DONT_SYNC, STATX_MNT_ID, &mount) == 0);
+    const luciole::transfer::WritebackOps ops{.mountinfo = [&] {
+      return std::format("{} 1 7:0 / /media/DATA rw - fuseblk /dev/loop0 rw\n", mount.stx_mnt_id);
+    }};
+    fs::create_directories(f.root / "02:11/sub?");
+    std::ofstream(f.root / "02:11/sub?/a<b>.") << "payload";
+    luciole::TransferService transfer(ops);
+    TEST_CHECK(transfer.start({{location(f.root / "02:11")}, location(destination), luciole::TransferAction::Copy}));
+    pump.until([&] { return !transfer.busy(); });
+    TEST_CHECK(read(destination / "02_11/sub_/a_b__") == "payload");
+
+    std::atomic<std::uint64_t> bytes{0};
+    luciole::transfer::CopyWork work({}, bytes);
+    TEST_CHECK(work.target("a:b. ") == "a:b. ");
+    work.portableNames = true;
+    TEST_CHECK(work.target("a:b. ") == "a_b_");
+    TEST_CHECK(work.target("x\t|\"*\\") == "x_____");
+    TEST_CHECK(work.target("   ") == "   ");
+    TEST_CHECK(work.target("plain.txt") == "plain.txt");
+  }
+
+  // Another writer claims the name while Luciole is still staging the file.
+  void testRacingWriter(Pump& pump) {
     Fixture f;
     const auto source = f.root / "efi.zip";
     const auto destination = f.root / "destination";
+    const auto target = destination / "efi.zip";
     fs::create_directory(destination);
     std::ofstream(source) << "incoming";
-    struct statx mount{};
-    TEST_CHECK(::statx(AT_FDCWD, destination.c_str(), AT_STATX_DONT_SYNC, STATX_MNT_ID, &mount) == 0);
-    luciole::transfer::WritebackOps ops{.mountinfo = [&] {
-      return std::format("{} 1 7:0 / /media/DATA rw - fuseblk /dev/loop0 rw\n", mount.stx_mnt_id);
-    }};
-    testTransfer(pump, luciole::TransferAction::Copy, true, ops);
-    testTransfer(pump, luciole::TransferAction::Move, false, ops);
-    testRefusedFolderLinks(pump, ops);
-    testLinkedCopyHistory(pump, ops, false);
-    testLinkedCopyHistory(pump, ops, true);
-    luciole::TransferService transfer(ops);
-    transfer.useOperationHistory();
-    const auto copy = [&](const fs::path& input) {
-      TEST_CHECK(transfer.start({{location(input)}, location(destination), luciole::TransferAction::Copy}));
-      pump.until([&] { return !transfer.busy(); });
-      TEST_CHECK(transfer.results().front().outcome == luciole::TransferOutcome::Copied);
-      TEST_CHECK(!transfer.results().front().error && transfer.copyReceipt());
-    };
-    const auto undo = [&] {
-      TEST_CHECK(transfer.replayCopy(transfer.copyReceipt()));
-      pump.until([&] { return !transfer.busy(); });
-      TEST_CHECK(fs::is_empty(destination));
-    };
-    copy(source);
-    const auto target = destination / "efi.zip";
-    TEST_CHECK(read(target) == "incoming" && !fs::equivalent(source, target) && fs::hard_link_count(target) == 1);
-    undo();
-    const auto folder = f.root / "folder";
-    fs::create_directories(folder / "nested/empty");
-    std::ofstream(folder / "nested/data") << "payload";
-    copy(folder);
-    TEST_CHECK(read(destination / "folder/nested/data") == "payload");
-    TEST_CHECK(fs::is_empty(destination / "folder/nested/empty"));
-    undo();
-    copy(folder);
-    const auto added = destination / "folder/nested/added";
-    std::ofstream(added) << "external";
-    TEST_CHECK(transfer.replayCopy(transfer.copyReceipt()));
-    pump.until([&] { return !transfer.busy(); });
-    TEST_CHECK(transfer.results().front().error && transfer.historyRetired());
-    TEST_CHECK(read(added) == "external" && read(destination / "folder/nested/data") == "payload");
-
-    // Another writer claims the name while Luciole is still staging the file.
-    ops.closeFd = [&](luciole::Fd& file) {
+    const luciole::transfer::WritebackOps ops{.closeFd = [&](luciole::Fd& file) {
       std::ofstream(target) << "other writer";
       return file.close();
-    };
+    }};
     luciole::TransferService racing(ops);
     TEST_CHECK(racing.start({{location(source)}, location(destination), luciole::TransferAction::Copy}));
     pump.until([&] { return racing.conflict() || !racing.busy(); });
@@ -251,8 +208,7 @@ namespace {
         luciole::updateTextFileAtomic(path, [](const auto&) -> std::expected<std::optional<std::string>, std::string> {
           return "new";
         });
-    TEST_CHECK(result.state == luciole::AtomicWriteState::NotCommitted && !result.error.empty());
-    TEST_CHECK(!fs::exists(path));
+    TEST_CHECK(result.state == luciole::AtomicWriteState::Durable && read(path) == "new");
   }
 } // namespace
 
@@ -260,11 +216,13 @@ int main() {
   try {
     Pump pump;
     testCreateAndRename(pump);
-    testFuseBlockCopy(pump);
     for (const auto action : {luciole::TransferAction::Copy, luciole::TransferAction::Move}) {
       testTransfer(pump, action, false);
       testTransfer(pump, action, true);
+      testHistory(pump, action);
     }
+    testPortableNames(pump);
+    testRacingWriter(pump);
     testPrivateFileCreation();
     std::println("rename refusal checks passed");
     return 0;

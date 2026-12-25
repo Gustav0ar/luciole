@@ -73,12 +73,15 @@ namespace {
   struct AsciiCaseInsensitiveHash {
     using is_transparent = void;
     std::size_t operator()(std::string_view value) const noexcept {
-      std::size_t hash = 14695981039346656037ULL;
+      std::uint64_t hash = 14695981039346656037ULL;
       for (const char ch : value) {
-        hash ^= static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(ch)));
+        hash ^= static_cast<std::uint64_t>(std::tolower(static_cast<unsigned char>(ch)));
         hash *= 1099511628211ULL;
       }
-      return hash;
+      if constexpr (sizeof(std::size_t) < sizeof(hash)) {
+        hash ^= hash >> 32;
+      }
+      return static_cast<std::size_t>(hash);
     }
   };
 

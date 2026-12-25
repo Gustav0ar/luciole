@@ -2,6 +2,7 @@
 
 #include "browser/time_format.h"
 #include "fs/file_query.h"
+#include "fs/gio_ptr.h"
 #include "i18n/i18n.h"
 
 #include <utility>
@@ -96,11 +97,8 @@ std::vector<TooltipRow> luciole::FileTooltipData::rows() const {
   }
   rows.push_back({i18n::tr("common.type"), state.details.typeDescription.value_or(i18n::tr("common.unknown"))});
   if (state.details.type != FileType::Directory) {
-    rows.push_back(
-        {i18n::tr("common.size"),
-         state.details.size ? i18n::trp("preview.tooltip.bytes", static_cast<long>(*state.details.size))
-                            : i18n::tr("common.unknown")}
-    );
+    const GString size(state.details.size ? g_format_size_full(*state.details.size, G_FORMAT_SIZE_IEC_UNITS) : nullptr);
+    rows.push_back({i18n::tr("common.size"), size ? size.get() : i18n::tr("common.unknown")});
   }
   rows.push_back(
       {i18n::tr("common.modified"), formatExactTimestamp(state.details.modifiedSeconds, state.target->timeFormat, true)}

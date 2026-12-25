@@ -189,6 +189,41 @@ namespace {
     drain();
     noStages(backend);
   }
+  void serverRename(const Location& remote, const fs::path& backend) {
+    fs::create_directories(backend / "source/folder");
+    fs::create_directories(backend / "destination");
+    write(backend / "source/file", "file contents");
+    write(backend / "source/folder/child", "child contents");
+    const auto inode = [](const fs::path& path) {
+      struct stat value{};
+      TEST_CHECK(::lstat(path.c_str(), &value) == 0);
+      return value.st_ino;
+    };
+    const auto file = inode(backend / "source/file"), folder = inode(backend / "source/folder");
+    // Native moves keep the staged transport; remote moves within one mount rename the same objects on the server.
+    const bool renamed = !remote.isNative();
+    const auto kept = [&](const fs::path& parent) {
+      TEST_CHECK(read(parent / "file") == "file contents" && read(parent / "folder/child") == "child contents");
+      TEST_CHECK(!renamed || (inode(parent / "file") == file && inode(parent / "folder") == folder));
+    };
+    {
+      const auto source = remote.child("source");
+      auto done = move({source.child("file"), source.child("folder")}, remote.child("destination"));
+      for (const auto& item : done.outcomes) {
+        TEST_CHECK(item.outcome == Moved && !item.error);
+      }
+      TEST_CHECK(done.receipt && done.receipt->size() == 2);
+      TEST_CHECK(!fs::exists(backend / "source/file") && !fs::exists(backend / "source/folder"));
+      kept(backend / "destination");
+      auto redo = reversed(done.receipt);
+      TEST_CHECK(!fs::exists(backend / "destination/file") && !fs::exists(backend / "destination/folder"));
+      kept(backend / "source");
+      auto undo = reversed(redo);
+      kept(backend / "destination");
+    }
+    drain();
+    noStages(backend);
+  }
   void replacements(const Location& remote, const fs::path& backend) {
     for (int shape = 0; shape < 3; ++shape) {
       const auto path = backend / std::to_string(shape);
@@ -745,6 +780,7 @@ namespace {
 
   void run(const Location& remote, const fs::path& backend) {
     basic(remote.child("basic"), backend / "basic");
+    serverRename(remote.child("server-rename"), backend / "server-rename");
     replacements(remote.child("replacements"), backend / "replacements");
     collisions(remote.child("collisions"), backend / "collisions");
     guards(remote.child("guards"), backend / "guards");
