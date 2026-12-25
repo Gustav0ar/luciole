@@ -110,6 +110,7 @@
       "reset-column-visibility": "重置列显示状态",
       "reset-column-width": "重置列宽",
       "reset-column-widths": "重置所有列宽",
+      "search-field": "搜索框",
       "separator-missing": "此分隔线已不可用。",
       "show-all-columns": "显示所有列",
       "sibling-folders": "同级文件夹",
@@ -265,7 +266,7 @@
   },
   "app": {
     "limit": {
-      "pages": "浏览页面数已达上限。",
+      "pages": "浏览页面数量已达上限。",
       "tabs": "打开另一个标签页前，请先关闭一个标签页。",
       "tabs-window": "打开另一个窗口前，请先关闭一个标签页。",
       "windows": "窗口数量已达上限（8 个）。"
@@ -350,6 +351,7 @@
     "error": {
       "backend-failed": "压缩包后端发生错误。",
       "cancelled": "压缩包操作已取消。",
+      "damaged": "压缩包已损坏或不完整。",
       "expanded-size-limit": "压缩包超出解压大小上限。",
       "extract-start-failed": "无法开始解压。",
       "item-open-failed": "无法打开压缩包中的项目",
@@ -483,6 +485,7 @@
       "command-required": "解密 7z 和 RAR 压缩包需要安装 7-Zip 命令行工具（7zz 或 7z）。",
       "encrypted-links-unsupported": "暂不支持加密 7z 压缩包的链接元数据。",
       "extract-limit": "7-Zip 命令行工具无法在限制范围内解压此压缩包。",
+      "header-invalid": "7z 文件头已损坏或不完整。",
       "header-unlock-failed": "无法解锁 7z 压缩包标头。",
       "listing-invalid": "7-Zip 命令行工具返回了无效的文件列表。",
       "members-unlock-failed": "无法解锁所选 7z 项目。",
@@ -2147,6 +2150,10 @@
       "placeholder": "搜索设置",
       "title": "设置 - 搜索"
     },
+    "search-field": {
+      "hint": "搜索或筛选时仍会显示",
+      "label": "搜索框"
+    },
     "section": {
       "appearance": "外观",
       "file-picker": "文件选择器",
@@ -2251,6 +2258,10 @@
     "terminal-command": {
       "hint": "例如 foot 或 kitty。留空时先使用 $TERMINAL，再自动检测。",
       "label": "终端命令"
+    },
+    "thumbnail-checkerboard": {
+      "hint": "在缩略图的透明区域显示棋盘格背景",
+      "label": "棋盘格背景"
     },
     "thumbnail-size-limit": {
       "hint": "超出大小上限的文件不生成缩略图；视频和音频不受此限制",
@@ -2472,6 +2483,7 @@
       "home": "主文件夹",
       "music": "音乐",
       "pictures": "图片",
+      "projects": "项目",
       "public": "公共",
       "templates": "模板",
       "trash": "回收站",
@@ -2667,7 +2679,7 @@
       "read-folder-failed": "无法读取文件夹",
       "readlink-failed": "无法读取符号链接",
       "remove-source-failed": "无法移除已复制的源项目",
-      "size-mismatch": "复制的文件大小与源文件不匹配。",
+      "size-mismatch": "复制后的文件与源文件大小不一致。",
       "source-changed": "源项目在传输过程中发生更改。",
       "source-folder-changed": "源文件夹已更改。",
       "special-file": "无法传输特殊文件。",
@@ -2993,9 +3005,13 @@
       "place-failed": "无法将项目放入目标位置",
       "prepare-failed": "无法准备目标位置",
       "previous-retained": "原目标项目已更改，并保留在 {name}",
+      "rclone-copy-only": "仅可将普通文件和文件夹复制到 rclone 挂载位置。请使用“复制”并在移除源项目之前确认上传成功。",
+      "rclone-partial": "{error} 请检查 {path} 中是否存在不完整的文件。",
+      "rclone-replace": "此 rclone 挂载位置无法安全替换现有项目。请选择“同时保留”或“跳过”。",
       "remove-merged-failed": "无法移除合并后为空的源文件夹",
       "remove-staging-failed": "无法在合并前移除暂存目录：{name}",
       "replace-removes-source": "替换操作将移除传输源项目。",
+      "replace-unsupported": "此文件系统无法安全替换现有项目。请选择“同时保留”或“跳过”。",
       "source-changed": "源文件夹已更改。",
       "source-replaced": "源文件夹已被移动或替换。",
       "special-file": "无法传输特殊文件。",

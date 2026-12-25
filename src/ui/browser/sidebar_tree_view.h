@@ -31,6 +31,7 @@ namespace luciole {
       m_tree.notifyLocationsChanged(impact, visible, metadataOnly, includeMonitored);
     }
     void refreshIfStale() { m_tree.refreshStale(); }
+    void recheckLinks() { m_tree.recheckLinks(); }
     InputArea* focusArea(const Location& location);
     std::optional<Bookmark> folderAt(float x, float y) const;
     std::optional<LayoutRect> folderRect(const Location& location) const;

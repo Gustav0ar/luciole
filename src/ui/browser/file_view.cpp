@@ -127,7 +127,7 @@ namespace {
         const luciole::DirectoryEntry& entry, std::string_view typeLabel, bool selected, bool ring, bool hovered,
         luciole::DetailsColumns columns, luciole::DetailsColumnOrder order, bool cut, bool path, float iconSize,
         luciole::BrowsePresentation presentation, bool readOnly, const luciole::TreeRowInfo& tree,
-        std::string_view folderSize, std::string_view folderItems, bool renaming
+        std::string_view folderSize, std::string_view folderItems, bool renaming, bool refreshing
     ) {
       m_tree = tree;
       // The Miller path entry is the current folder of a parent column: active, drawn like a selection.
@@ -148,10 +148,11 @@ namespace {
       m_arrow->setVisible(m_miller && directory);
       m_arrow->setParticipatesInLayout(m_miller && directory);
       m_arrow->setColor(itemContent(chosen, hover, ColorRole::OnSurfaceVariant));
-      m_icon->bindFile(entry, itemContent(chosen, hover, ColorRole::OnSurface));
+      m_icon->bindFile(entry, itemContent(chosen, hover, ColorRole::OnSurface), refreshing);
       m_iconSize = iconSize;
       m_icon->setIconSize(m_iconSize);
       m_icon->setEmblems(presentation.showEmblems && entry.symlink, presentation.showEmblems && readOnly);
+      m_icon->setCheckerboard(presentation.thumbnailCheckerboard);
       m_name->setText(tree.status.empty() ? entry.displayName() : entry.displayName() + " · " + tree.status);
       m_name->setEllipsize(
           presentation.filenameTruncation == luciole::FilenameTruncation::Middle ? TextEllipsize::Middle
@@ -314,7 +315,8 @@ namespace {
 
     void bind(
         const luciole::DirectoryEntry& entry, std::string_view typeLabel, bool selected, bool ring, bool hovered,
-        float iconSize, bool cut, luciole::BrowsePresentation presentation, bool readOnly, bool renaming
+        float iconSize, bool cut, luciole::BrowsePresentation presentation, bool readOnly, bool renaming,
+        bool refreshing
     ) {
       const bool chosen = selected && !renaming;
       const bool hover = hovered && !renaming;
@@ -327,8 +329,9 @@ namespace {
       m_presentation = presentation;
       m_iconSize = iconSize;
       m_icon->setIconSize(iconSize);
-      m_icon->bindFile(entry, itemContent(chosen, hover, ColorRole::OnSurface));
+      m_icon->bindFile(entry, itemContent(chosen, hover, ColorRole::OnSurface), refreshing);
       m_icon->setEmblems(presentation.showEmblems && entry.symlink, presentation.showEmblems && readOnly);
+      m_icon->setCheckerboard(presentation.thumbnailCheckerboard);
       const std::array captionText{
           presentation.captions.size ? fileSize(entry) : std::string{},
           presentation.captions.type ? std::string(typeLabel) : std::string{},
@@ -450,19 +453,6 @@ void luciole::FileViewAdapter::bindDecoration(Node& decoration, const VirtualGri
       );
 }
 
-std::string luciole::FileViewAdapter::itemTooltip(std::size_t index) const {
-  const auto& model = m_browser.model();
-  if (m_mode == ViewMode::Grid || index >= model.rows().size()) {
-    return {};
-  }
-  const auto id = model.rows()[index];
-  if (m_renamingEntry && id == *m_renamingEntry) {
-    return {};
-  }
-  const auto* entry = model.entry(id);
-  return entry != nullptr ? std::format("{}\n{}", entry->displayName(), model.typeLabel(id)) : std::string{};
-}
-
 std::optional<LayoutRect> luciole::FileViewAdapter::entryNameRect(EntryId id, float singleLineHeight) const {
   for (const auto& [tile, state] : m_tiles) {
     if (state.entry != id || !tile->visible()) {
@@ -497,6 +487,63 @@ void luciole::FileViewAdapter::releaseTile(Node& tile, Renderer& renderer) {
     static_cast<FileRow&>(tile).releaseFile(renderer);
   }
 }
+void luciole::FileViewAdapter::destroyTile(Node& tile) {
+  m_tiles.erase(&tile);
+  // A detached view no longer receives finishLayout() to retire its catalogue rows
+  // (testCatalogueRowMovesWhileRefreshing).
+  if (m_tiles.empty()) {
+    m_catalogueRows.clear();
+  }
+}
+// Catalogue refreshes publish names before facts. The old values are for painting only:
+// the model still reports pending metadata and requests fresh facts for every bound entry.
+const luciole::FileViewAdapter::CatalogueRow*
+luciole::FileViewAdapter::rememberCatalogueRow(Node& tile, const DirectoryEntry& entry, std::string_view typeLabel) {
+  const auto& model = m_browser.model();
+  if (m_mode == ViewMode::Miller || !model.snapshot().entries.isCatalogue()) {
+    return nullptr;
+  }
+  if (!entry.metadataPending && !entry.metadataFailed) {
+    auto& row = m_catalogueRows[entry.id];
+    row.tile = &tile;
+    row.entry = entry;
+    row.typeLabel = typeLabel;
+    return nullptr;
+  }
+  const auto found = m_catalogueRows.find(entry.id);
+  if (found == m_catalogueRows.end()) {
+    return nullptr;
+  }
+  const auto& previous = found->second.entry;
+  if (!entry.metadataPending
+      || m_presentedContext != m_browser.contextSerial()
+      || previous.name != entry.name
+      || previous.type != entry.type
+      || previous.symlink != entry.symlink
+      || previous.linksToDirectory != entry.linksToDirectory
+      || previous.hidden != entry.hidden) {
+    m_catalogueRows.erase(found);
+    return nullptr;
+  }
+  found->second.tile = &tile;
+  return &found->second;
+}
+void luciole::FileViewAdapter::finishLayout() {
+  const auto& snapshot = m_browser.model().snapshot();
+  if (!snapshot.entries.isCatalogue()) {
+    m_catalogueRows.clear();
+  }
+  // Wait until all slots have rebound before retiring a row. Its new slot can be later in the pool
+  // (testCatalogueRowMovesWhileRefreshing).
+  std::erase_if(m_catalogueRows, [this](const auto& row) {
+    const auto slot = m_tiles.find(row.second.tile);
+    return slot == m_tiles.end() || slot->second.entry != row.first;
+  });
+  if (snapshot.status == DirectoryStatus::Ready) {
+    m_presentedContext = m_browser.contextSerial();
+    m_presentedGeneration = snapshot.generation;
+  }
+}
 void luciole::FileViewAdapter::reveal(Node& tile, EntryId id) {
   if (m_mode == ViewMode::Miller || tile.animationManager() == nullptr) {
     return;
@@ -506,6 +553,11 @@ void luciole::FileViewAdapter::reveal(Node& tile, EntryId id) {
     m_revealed.clear();
   }
   if (!m_revealed.insert(id).second) {
+    return;
+  }
+  // During a live update the surrounding rows have already moved. Fading the new row from zero
+  // would leave a hole. Remember it as shown so a later layout cannot start the fade either (testLiveInsertion).
+  if (m_presentedContext == m_browser.contextSerial() && m_browser.model().insertedAfter(id, m_presentedGeneration)) {
     return;
   }
   auto apply = [&tile](float progress) {
@@ -545,6 +597,12 @@ void luciole::FileViewAdapter::bindTile(Node& tile, std::size_t index, bool, boo
   }
   const auto* entry = model.entry(id);
   if (entry != nullptr) {
+    auto typeLabel = model.typeLabel(id);
+    const auto* previous = rememberCatalogueRow(tile, *entry, typeLabel);
+    if (previous) {
+      entry = &previous->entry;
+      typeLabel = previous->typeLabel;
+    }
     const bool readOnly = luciole::entryAccess(*entry).write == false || m_readOnly == true;
     const bool selected = m_columnActive && model.selection().selected.contains(id);
     // The keyboard cursor shows as a ring, over the selection fill too.
@@ -553,8 +611,8 @@ void luciole::FileViewAdapter::bindTile(Node& tile, std::size_t index, bool, boo
     const bool ring = !renaming && m_focused() && selection.focused == id;
     if (m_mode == ViewMode::Grid) {
       static_cast<FileTile&>(tile).bind(
-          *entry, model.typeLabel(id), selected, ring, hovered, m_gridIconSize, m_cut && m_cut(entry->location()),
-          m_presentation, readOnly, renaming
+          *entry, typeLabel, selected, ring, hovered, m_gridIconSize, m_cut && m_cut(entry->location()), m_presentation,
+          readOnly, renaming, previous != nullptr
       );
     } else {
       std::string folderSize;
@@ -573,12 +631,12 @@ void luciole::FileViewAdapter::bindTile(Node& tile, std::size_t index, bool, boo
         }
       }
       static_cast<FileRow&>(tile).bind(
-          *entry, model.typeLabel(id), selected, ring, hovered, m_columns, m_columnOrder,
-          m_cut && m_cut(entry->location()), m_pathEntry == id && !m_columnActive,
+          *entry, typeLabel, selected, ring, hovered, m_columns, m_columnOrder, m_cut && m_cut(entry->location()),
+          m_pathEntry == id && !m_columnActive,
           m_mode == ViewMode::Miller ? millerRowIconSize(m_presentation, m_rowIconSize)
                                      : fileRowIconSize(m_rowIconSize),
           m_presentation, readOnly, m_mode == ViewMode::List ? m_browser.treeRow(id) : TreeRowInfo{}, folderSize,
-          folderItems, renaming
+          folderItems, renaming, previous != nullptr
       );
     }
   }

@@ -6,7 +6,7 @@
     "info": {
       "build": "Compilación {type} · {compiler}",
       "build-revision": "Compilación {type} · {revision} · {compiler}",
-      "tagline": "Un administrador de archivos fluido y nativo para Wayland",
+      "tagline": "Un gestor de archivos fluido y nativo para Wayland",
       "version": "Versión {version}"
     },
     "link": {
@@ -20,7 +20,7 @@
     "app": {
       "about": "Acerca de Luciole",
       "chooser-mode": "No disponible al seleccionar archivos.",
-      "disk-usage": "Utilización de disco",
+      "disk-usage": "Uso de disco",
       "disk-usage-remote": "Utilización de disco requiere una carpeta local.",
       "file-operations": "Operaciones de archivos",
       "keyboard-shortcuts": "Atajos de teclado",
@@ -79,6 +79,7 @@
       "add-separator": "Añadir separador debajo",
       "change-icon": "Cambiar icono…",
       "close-pane": "Cerrar panel",
+      "close-window": "Cerrar ventana",
       "copy-location": "Copiar ubicación",
       "copy-other-pane": "Copiar al otro panel",
       "empty-trash": "Vaciar papelera…",
@@ -101,14 +102,15 @@
       "pin-missing": "Este elemento fijado ya no está disponible.",
       "remove-heading": "Eliminar encabezado",
       "remove-separator": "Eliminar separador",
-      "rename": "Cambiar nombre…",
-      "rename-heading": "Cambiar nombre del encabezado…",
+      "rename": "Renombrar...",
+      "rename-heading": "Renombrar el encabezado…",
       "rename-place": "Cambiar nombre de la ubicación…",
       "reset-button-order": "Restablecer orden de los botones",
       "reset-column-order": "Restablecer orden de las columnas",
       "reset-column-visibility": "Restablecer visibilidad de las columnas",
       "reset-column-width": "Restablecer ancho de la columna",
       "reset-column-widths": "Restablecer ancho de todas las columnas",
+      "search-field": "Campo de búsqueda",
       "separator-missing": "Este separador ya no está disponible.",
       "show-all-columns": "Mostrar todas las columnas",
       "sibling-folders": "Carpetas hermanas",
@@ -249,7 +251,7 @@
       "restore-first": "Restaura este elemento antes de abrirlo.",
       "show-origin": "Mostrar ubicación original",
       "unavailable": "La papelera no está disponible.",
-      "unavailable-busy": "¿La Papelera no está disponible o otra operación aún está terminando?"
+      "unavailable-busy": "La Papelera no está disponible o otra operación aún está terminando"
     },
     "view": {
       "already-default": "Esta carpeta ya usa la vista predeterminada.",
@@ -482,6 +484,7 @@
       "command-required": "Los archivos 7z y RAR cifrados necesitan que el comando 7-Zip (7zz o 7z) esté instalado.",
       "encrypted-links-unsupported": "Los metadatos de enlaces de 7z cifrados todavía no son compatibles.",
       "extract-limit": "El comando 7-Zip no pudo extraer este archivo dentro de sus límites.",
+      "header-invalid": "La cabecera del 7z está dañada o incompleta",
       "header-unlock-failed": "No se pudo desbloquear la cabecera de 7z.",
       "listing-invalid": "El comando 7-Zip devolvió un listado no válido.",
       "members-unlock-failed": "No se pudieron desbloquear los elementos de 7z seleccionados.",
@@ -1477,8 +1480,10 @@
     "panel": {
       "calculating": "Calculando…",
       "close": "Cerrar vista previa",
+      "collapse-text-preview": "Colapsar previsualización del texto",
       "contents": "Contenido",
       "empty": "Selecciona un elemento para previsualizar",
+      "expand-text-preview": "Expandir previsualización del texto",
       "file-size": "Tamaño del archivo",
       "open-with": "Abrir con…",
       "partial": "Resultado parcial",
@@ -1867,6 +1872,7 @@
       "column-view": "Vista de columnas",
       "column-widths": "Anchos de columna",
       "context-menus": "Menús contextuales",
+      "dates-times": "Fechas y Horas",
       "deletion-drives": "Eliminación y unidades",
       "files": "Archivos",
       "generation": "Generación",
@@ -1928,6 +1934,7 @@
       "label": "Redondeo de esquinas"
     },
     "date-format": {
+      "friendly": "Amistoso",
       "label": "Formato de Fecha",
       "relative": "Relativo"
     },
@@ -2139,6 +2146,9 @@
       "placeholder": "Buscar en ajustes",
       "title": "Ajustes - Buscar"
     },
+    "search-field": {
+      "label": "Campo de Búsqueda"
+    },
     "section": {
       "appearance": "Apariencia",
       "file-picker": "Selector de archivos",
@@ -2256,7 +2266,8 @@
     },
     "time-format": {
       "12-hour": "12 Horas",
-      "24-hour": "24 Horas"
+      "24-hour": "24 Horas",
+      "label": "Formato de Hora"
     },
     "toolbar-order": {
       "hint": "Haz clic derecho en un botón de la barra de herramientas para moverlo",
@@ -2462,6 +2473,7 @@
       "home": "Carpeta personal",
       "music": "Música",
       "pictures": "Imágenes",
+      "projects": "Proyectos",
       "public": "Público",
       "templates": "Plantillas",
       "trash": "Papelera",
@@ -2517,7 +2529,7 @@
   },
   "status-bar": {
     "count": {
-      "hidden": "{count} oculto",
+      "hidden": "{count} ocultos",
       "items": "{count} elemento",
       "items-plural": "{count} elementos",
       "selected": "{count} seleccionado"
@@ -2527,7 +2539,7 @@
       "unlock-hint": "Desbloquea tu teléfono y selecciona «Transferencia de archivos» (MTP) en la configuración USB."
     },
     "disk": {
-      "free": "{size} libre"
+      "free": "{size} libres"
     },
     "error": {
       "pins-update": "No se pudieron actualizar los elementos anclados: {error}",
@@ -2645,6 +2657,7 @@
       "clone-failed": "No se pudo clonar el origen",
       "close-failed": "No se pudo cerrar el archivo copiado",
       "copy-failed": "No se pudo copiar el origen",
+      "crosses-mount": "No se pueden remover objetos através de un límite de montura",
       "inspect-failed": "No se pudo inspeccionar el elemento",
       "inspect-parent-failed": "No se pudo inspeccionar la carpeta padre",
       "link-metadata-failed": "No se pudieron conservar los metadatos del enlace",
@@ -2656,6 +2669,7 @@
       "read-folder-failed": "No se pudo leer la carpeta",
       "readlink-failed": "No se pudo leer el enlace simbólico",
       "remove-source-failed": "No se pudo eliminar el origen copiado",
+      "size-mismatch": "El tamaño del archivo copiado no coincide con la fuente",
       "source-changed": "El origen cambió durante la transferencia.",
       "source-folder-changed": "La carpeta de origen cambió.",
       "special-file": "No se pueden transferir archivos especiales.",
@@ -2815,7 +2829,9 @@
       "destination-changed": "La carpeta de destino cambió durante la descarga.",
       "destination-contains-source": "Una carpeta de destino contiene un origen seleccionado.",
       "destination-publish-changed": "La carpeta de destino cambió durante la publicación.",
+      "device-publication-uncertain": "El destino del dispositivo puede estar incompleto. Inspeccione {path} antes de reintentar",
       "device-source": "Los archivos de teléfonos y cámaras solo se pueden copiar o mover a carpetas locales.",
+      "device-symlink": "Los enlaces simbólicos no se pueden transferir a un dispositivo MTP.",
       "empty-folder-remains": "Queda una carpeta vacía en {path}",
       "entry-limit": "Se alcanzó el límite de entradas de transferencia.",
       "failed": "La operación del proveedor falló.",
@@ -2853,6 +2869,7 @@
       "changed": "El elemento cambió. Vuelve a abrir esta acción.",
       "contains-mount": "No se puede eliminar permanentemente una carpeta que contiene un punto de montaje.",
       "cycle": "La carpeta contiene un ciclo en el sistema de archivos.",
+      "delete-denied": "El proveedor no permite el borrado de este archivo",
       "invalid-name": "El proveedor devolvió un nombre de archivo no válido.",
       "not-folder": "El destino no es una carpeta.",
       "replaced": "El elemento se movió o reemplazó. Vuelve a abrir esta acción.",
@@ -3012,7 +3029,8 @@
       "message-one": "Este elemento se eliminará permanentemente. Esta acción no se puede deshacer.",
       "title-items": "¿Eliminar {count} elemento?",
       "title-items-plural": "¿Eliminar {count} elementos?",
-      "title-named": "¿Eliminar “{name}”?"
+      "title-named": "¿Eliminar “{name}”?",
+      "unavailable-many": "Estos archivos no pueden ser movidos a la papelera. ¿Eliminarlos permanentemente? esta acción no puede revertirse."
     },
     "count": {
       "cancelled": "{count} cancelado",
@@ -3146,6 +3164,20 @@
       "grid": "Vista de cuadrícula",
       "list": "Vista de lista"
     },
+    "month": {
+      "apr": "Abril",
+      "aug": "Agosto",
+      "dec": "Diciembre",
+      "feb": "Febrero",
+      "jan": "Enero",
+      "jul": "Julio",
+      "jun": "Junio",
+      "mar": "Marzo",
+      "may": "Mayo",
+      "nov": "Noviembre",
+      "oct": "Octubre",
+      "sep": "Septiembre"
+    },
     "options": {
       "tooltip": "Opciones de vista: {field}, {direction}"
     },
@@ -3176,6 +3208,30 @@
       "smallest-first": "más pequeños primero",
       "title": "Ordenar archivos",
       "z-to-a": "Z a A"
+    },
+    "time": {
+      "am": "{time} AM",
+      "days-ago": "Hace {count} día.",
+      "days-ago-plural": "Hace {count} días.",
+      "hours-ago": "Hace {count} hora.",
+      "hours-ago-plural": "Hace {count} horas.",
+      "just-now": "Justo ahora",
+      "minutes-ago": "Hace {count} minuto.",
+      "minutes-ago-plural": "Hace {count} minutos.",
+      "month-day": "{month} {day}",
+      "month-day-time": "{month} {day}, {time}",
+      "month-day-year": "{month} {day}, {year}",
+      "months-ago": "Hace {count} mes",
+      "months-ago-plural": "Hace {count} meses",
+      "pm": "{time} PM",
+      "today": "Hoy, {time}",
+      "today-only": "Hoy",
+      "weeks-ago": "Hace {count} semana",
+      "weeks-ago-plural": "Hace {count} semanas",
+      "years-ago": "Hace {count} año",
+      "years-ago-plural": "Hace {count} años",
+      "yesterday": "Ayer, {time}",
+      "yesterday-only": "Ayer"
     }
   }
 }

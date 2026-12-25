@@ -258,23 +258,58 @@ void luciole::ViewPreferenceWriter::saveColumnWidths(DetailsColumnWidths widths)
        {BrowserPreference::GroupColumnWidth, widths[7]},
        {BrowserPreference::PermissionsColumnWidth, widths[8]},
        {BrowserPreference::LocationColumnWidth, widths[9]},
-       {BrowserPreference::ItemsColumnWidth, widths[10]}}
+       {BrowserPreference::ItemsColumnWidth, widths[10]},
+       {BrowserPreference::DimensionsColumnWidth, widths[11]},
+       {BrowserPreference::DurationColumnWidth, widths[12]},
+       {BrowserPreference::BitRateColumnWidth, widths[13]},
+       {BrowserPreference::AudioCodecColumnWidth, widths[14]},
+       {BrowserPreference::VideoCodecColumnWidth, widths[15]},
+       {BrowserPreference::DatePhotographedColumnWidth, widths[16]},
+       {BrowserPreference::WidthColumnWidth, widths[17]},
+       {BrowserPreference::HeightColumnWidth, widths[18]},
+       {BrowserPreference::OrientationColumnWidth, widths[19]},
+       {BrowserPreference::AlbumColumnWidth, widths[20]},
+       {BrowserPreference::ArtistColumnWidth, widths[21]},
+       {BrowserPreference::GenreColumnWidth, widths[22]},
+       {BrowserPreference::ReleaseYearColumnWidth, widths[23]},
+       {BrowserPreference::TrackColumnWidth, widths[24]},
+       {BrowserPreference::AspectRatioColumnWidth, widths[25]},
+       {BrowserPreference::ColorSpaceColumnWidth, widths[26]},
+       {BrowserPreference::FrameRateColumnWidth, widths[27]},
+       {BrowserPreference::PixelFormatColumnWidth, widths[28]}}
   );
 }
 void luciole::ViewPreferenceWriter::saveDetailsColumns(DetailsColumnVisibility visibility) {
-  m_state->queue({
-      {BrowserPreference::ShowTypeColumn, visibility.type},
-      {BrowserPreference::ShowSizeColumn, visibility.size},
-      {BrowserPreference::ShowModifiedColumn, visibility.modified},
-      {BrowserPreference::ShowAccessedColumn, visibility.accessed},
-      {BrowserPreference::ShowCreatedColumn, visibility.created},
-      {BrowserPreference::ShowOwnerColumn, visibility.owner},
-      {BrowserPreference::ShowGroupColumn, visibility.group},
-      {BrowserPreference::ShowPermissionsColumn, visibility.permissions},
-      {BrowserPreference::ShowLocationColumn, visibility.location},
-      {BrowserPreference::ShowItemsColumn, visibility.items},
-
-  });
+  m_state->queue(
+      {{BrowserPreference::ShowTypeColumn, visibility.type},
+       {BrowserPreference::ShowSizeColumn, visibility.size},
+       {BrowserPreference::ShowModifiedColumn, visibility.modified},
+       {BrowserPreference::ShowAccessedColumn, visibility.accessed},
+       {BrowserPreference::ShowCreatedColumn, visibility.created},
+       {BrowserPreference::ShowOwnerColumn, visibility.owner},
+       {BrowserPreference::ShowGroupColumn, visibility.group},
+       {BrowserPreference::ShowPermissionsColumn, visibility.permissions},
+       {BrowserPreference::ShowLocationColumn, visibility.location},
+       {BrowserPreference::ShowItemsColumn, visibility.items},
+       {BrowserPreference::ShowDimensionsColumn, visibility.dimensions},
+       {BrowserPreference::ShowDurationColumn, visibility.duration},
+       {BrowserPreference::ShowBitRateColumn, visibility.bitRate},
+       {BrowserPreference::ShowAudioCodecColumn, visibility.audioCodec},
+       {BrowserPreference::ShowVideoCodecColumn, visibility.videoCodec},
+       {BrowserPreference::ShowDatePhotographedColumn, visibility.datePhotographed},
+       {BrowserPreference::ShowWidthColumn, visibility.width},
+       {BrowserPreference::ShowHeightColumn, visibility.height},
+       {BrowserPreference::ShowOrientationColumn, visibility.orientation},
+       {BrowserPreference::ShowAlbumColumn, visibility.album},
+       {BrowserPreference::ShowArtistColumn, visibility.artist},
+       {BrowserPreference::ShowGenreColumn, visibility.genre},
+       {BrowserPreference::ShowReleaseYearColumn, visibility.releaseYear},
+       {BrowserPreference::ShowTrackColumn, visibility.track},
+       {BrowserPreference::ShowAspectRatioColumn, visibility.aspectRatio},
+       {BrowserPreference::ShowColorSpaceColumn, visibility.colorSpace},
+       {BrowserPreference::ShowFrameRateColumn, visibility.frameRate},
+       {BrowserPreference::ShowPixelFormatColumn, visibility.pixelFormat}}
+  );
 }
 void luciole::ViewPreferenceWriter::setChangedCallback(std::function<void(const std::string&)> callback) {
   m_state->changed = std::move(callback);

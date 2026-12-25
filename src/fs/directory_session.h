@@ -1,5 +1,6 @@
 #pragma once
 
+#include "fs/cancel_token.h"
 #include "fs/directory_entries.h"
 #include "fs/file_error.h"
 
@@ -28,6 +29,8 @@ namespace luciole {
     bool incrementalResults = false; // Fresh current-scan batches, rather than retained refresh entries.
     // Some local entries still carry a name-based content type; sniffed types follow as further publications.
     bool contentTypesPending = false;
+    // Recursive searches append in breadth-first order. Empty depths share the next depth's start.
+    std::vector<std::size_t> searchDepthStarts{}; // NOLINT(readability-redundant-member-init): designated initializers.
   };
 
   // Main/default-context service. Observers run there and must not throw.
@@ -38,9 +41,13 @@ namespace luciole {
     using IdResolver = std::function<std::uint64_t(const DirectoryEntry&)>;
     // Whether the link at a local path leads to a folder. It runs on a worker thread and may block.
     using LinkTargetCheck = std::function<bool(const std::string& path)>;
+    // Reads one file's media facts on a worker thread, observing the token; empty facts mean unavailable.
+    using MediaFactsCheck =
+        std::function<EntryMedia(const std::string& path, const std::string& contentType, const CancelToken& cancel)>;
     // An empty linksToDirectory asks the filesystem.
     explicit DirectorySession(
-        std::size_t entryLimit = 0, IdResolver resolveId = {}, LinkTargetCheck linksToDirectory = {}
+        std::size_t entryLimit = 0, IdResolver resolveId = {}, LinkTargetCheck linksToDirectory = {},
+        MediaFactsCheck mediaFacts = {}
     );
     ~DirectorySession();
     DirectorySession(const DirectorySession&) = delete;
@@ -79,6 +86,9 @@ namespace luciole {
     void revalidate(bool invalidateCatalogueFacts = false);
     // Incrementally updates specific direct child names when possible; falls back to revalidate() if needed.
     void revalidateChildren(std::vector<std::string> names, bool invalidateMetadata = false);
+    // Rechecks the published local symlink targets (and their icons) without relisting the folder, for example
+    // after a drive mounts and makes an earlier dangling target reachable.
+    void recheckLinks();
     void cancel();
     // True when a live OS or provider monitor reports changes without periodic checks.
     bool monitored() const;
@@ -97,6 +107,8 @@ namespace luciole {
     // Changes restart an open listing, retaining the ordinary monitored ID contract.
     void setCatalogueEnabled(bool enabled);
     void requestMetadata(std::size_t index, std::uint64_t id, std::uint8_t details = 0);
+    // Search results are not probed; the listing's facts cover the folder's own files, the rest answers Unknown.
+    DirectorySnapshot withSearchMedia(DirectorySnapshot search) const;
     void setChangedCallback(std::function<void()> callback);
     const DirectorySnapshot& snapshot() const;
 

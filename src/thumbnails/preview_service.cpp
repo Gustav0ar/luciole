@@ -202,6 +202,11 @@ struct luciole::PreviewService::State : std::enable_shared_from_this<State> {
     // Lets the shared service cancel the superseded decode now rather than at the next frame.
     thumbnails.endFrame();
   }
+  void syncMetadata() {
+    view.metadata = metadata.fields();
+    // Remote files are never probed; busy() can still be true for them while a superseded probe winds down.
+    view.metadataPending = metadata.busy() && view.entry->location().isNative();
+  }
   void imageChanged() {
     if (!pendingImage || !pendingImage->ready) {
       return;
@@ -264,7 +269,7 @@ luciole::PreviewService::PreviewService(ThumbnailService& thumbnails) : m_state(
   const std::weak_ptr<State> weak = m_state;
   m_state->metadata.setChangedCallback([weak] {
     if (const auto state = weak.lock(); state && state->alive && state->view.entry) {
-      state->view.metadata = state->metadata.fields();
+      state->syncMetadata();
       state->notify();
     }
   });
@@ -313,7 +318,7 @@ void luciole::PreviewService::setTimeFormat(TimeFormat timeFormat) {
   m_state->timeFormat = timeFormat;
   if (m_state->view.entry) {
     m_state->metadata.show(*m_state->view.entry, m_state->options, timeFormat);
-    m_state->view.metadata = m_state->metadata.fields();
+    m_state->syncMetadata();
     m_state->notify();
   }
 }
@@ -369,7 +374,7 @@ void luciole::PreviewService::show(
   state.options = options;
   state.view.entry = *entry;
   state.metadata.show(*entry, options, state.timeFormat);
-  state.view.metadata = state.metadata.fields();
+  state.syncMetadata();
   // Folder contents are calculated once per selection: a new selection supersedes the running walk, while the same
   // folder keeps its totals across preview size changes.
   if (state.folderTotals && countsFolderTotals(*entry)) {

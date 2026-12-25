@@ -14,6 +14,10 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <format>
+#include <limits>
+#include <list>
+#include <memory>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -192,11 +196,12 @@ namespace {
   }
   luciole::MetadataFields imageFields(std::string_view data) {
     const auto root = nlohmann::json::parse(data, nullptr, false);
-    if (!root.is_array() || root.size() > 24) {
+    const auto rows = root.find("fields");
+    if (rows == root.end() || !rows->is_array() || rows->size() > 24) {
       return {};
     }
     luciole::MetadataFields fields;
-    for (const auto& row : root) {
+    for (const auto& row : *rows) {
       if (!row.is_object()
           || !row.contains("label")
           || !row.contains("value")
@@ -223,7 +228,120 @@ namespace {
     }
     return fields;
   }
+
+  // The columns' view of the same worker output.
+  luciole::EntryMedia imageFacts(std::string_view data) {
+    const auto root = nlohmann::json::parse(data, nullptr, false);
+    const auto number = [&](const char* key) -> std::optional<std::uint64_t> {
+      const auto found = root.find(key);
+      return found != root.end() && found->is_number_unsigned() ? std::optional(found->get<std::uint64_t>())
+                                                                : std::nullopt;
+    };
+    luciole::EntryMedia facts;
+    facts.width = number("width");
+    facts.height = number("height");
+    facts.orientation = number("orientation");
+    facts.photoDateSeconds = number("photo-date");
+    return facts;
+  }
+
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() {
+      std::error_code error;
+      std::filesystem::remove_all(path, error);
+    }
+  };
+
+  // Runs one bounded provider on the source descriptor and returns what it printed.
+  std::optional<std::string>
+  captureProvider(std::vector<std::string> args, int input, GCancellable* cancel, std::uint64_t fileLimit = 65536) {
+    const luciole::GString temporary(g_dir_make_tmp("luciole-metadata-XXXXXX", nullptr));
+    if (!temporary) {
+      return std::nullopt;
+    }
+    const Cleanup cleanup{temporary.get()};
+    const auto output = cleanup.path / "result";
+    const luciole::Fd capture(::open(output.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    if (!capture.valid() || !luciole::runProviderProcess(std::move(args), input, cancel, fileLimit, 2, capture.get())) {
+      return std::nullopt;
+    }
+    const auto bytes = luciole::readThumbnailFile(output, 65536);
+    return bytes ? std::optional<std::string>(std::in_place, bytes->begin(), bytes->end()) : std::nullopt;
+  }
+
+  // Untrusted images are only decoded in the resource-limited worker, never in this process.
+  std::optional<std::string>
+  captureImageWorker(const std::string& mime, std::size_t maximum, int input, GCancellable* cancel) {
+    return captureProvider(
+        {"/proc/self/exe", "--preview-metadata-worker", mime, std::to_string(maximum)}, input, cancel,
+        std::max<std::uint64_t>(maximum, luciole::kProviderMemoryBytes)
+    );
+  }
+
+  // The bounded ffprobe invocation; preview metadata and list view's media columns ask for the same fields.
+  constexpr std::array<std::string_view, 20> kMediaProbeArguments{
+      "ffprobe",
+      "-v",
+      "error",
+      "-max_alloc",
+      "67108864",
+      "-probesize",
+      "8388608",
+      "-analyzeduration",
+      "2000000",
+      "-max_streams",
+      "32",
+      "-threads",
+      "1",
+      "-protocol_whitelist",
+      "file,pipe",
+      "-of",
+      "json",
+      "-show_entries",
+      "format=format_long_name,duration,bit_rate:format_tags=title,artist,album,track,date,genre:stream=codec_type,"
+      "codec_name,width,height,avg_frame_rate,pix_fmt,color_space,nb_frames,duration,sample_rate,channels,channel_"
+      "layout,bits_per_sample,bit_rate,display_aspect_ratio:stream_disposition=attached_pic:stream_side_data=rotation",
+      "/proc/self/fd/3"
+  };
+
+  // Stamp-keyed media extractions shared by the preview and column probes: one ffprobe per unchanged file state.
+  constexpr std::size_t kMediaProbeCacheEntries = 64;
+  struct MediaProbeCache {
+    std::mutex mutex;
+    std::list<std::pair<std::string, luciole::MediaProbe>> entries;
+  };
+  MediaProbeCache& mediaProbeCache() {
+    static MediaProbeCache cache;
+    return cache;
+  }
+  std::optional<luciole::MediaProbe> cachedMediaProbe(const std::string& stamp) {
+    auto& cache = mediaProbeCache();
+    const std::scoped_lock lock(cache.mutex);
+    for (auto entry = cache.entries.begin(); entry != cache.entries.end(); ++entry) {
+      if (entry->first == stamp) {
+        cache.entries.splice(cache.entries.begin(), cache.entries, entry);
+        return entry->second;
+      }
+    }
+    return std::nullopt;
+  }
+  void rememberMediaProbe(const std::string& stamp, const luciole::MediaProbe& probe) {
+    if (probe.facts == luciole::EntryMedia{}) {
+      // A probe that learned nothing stays uncached, so a transient failure retries on the next request.
+      return;
+    }
+    auto& cache = mediaProbeCache();
+    const std::scoped_lock lock(cache.mutex);
+    cache.entries.emplace_front(stamp, probe);
+    if (cache.entries.size() > kMediaProbeCacheEntries) {
+      cache.entries.pop_back();
+    }
+  }
 } // namespace
+
+// The list columns' structured view of one bounded ffprobe walk; the preview panel formats the same extraction.
+luciole::EntryMedia luciole::parseMediaFacts(std::string_view data) { return parseMediaProbe(data).facts; }
 
 luciole::MetadataFields luciole::probePreviewMetadata(
     const DirectoryEntry& entry, ThumbnailOptions options, GCancellable* cancel, TimeFormat timeFormat
@@ -286,91 +404,107 @@ luciole::MetadataFields luciole::probePreviewMetadata(
   if (!sameDescriptor(before, current.get())) {
     return {};
   }
+  // One stamp and descriptor re-verification serves the launcher, cache-hit and post-provider paths.
+  const std::string probeStamp = stamp(before);
+  const auto stampValid = [&] {
+    struct stat after{}, named{};
+    return !g_cancellable_is_cancelled(cancel)
+        && ::fstat(input.get(), &after) == 0
+        && ::lstat(path->c_str(), &named) == 0
+        && probeStamp == stamp(after)
+        && probeStamp == stamp(named);
+  };
   if (launcher) {
     auto extra = launcherFields(input.get(), cancel);
-    struct stat after{}, named{};
-    if (g_cancellable_is_cancelled(cancel)
-        || ::fstat(input.get(), &after) < 0
-        || ::lstat(path->c_str(), &named) < 0
-        || stamp(before) != stamp(after)
-        || stamp(before) != stamp(named)) {
+    if (!stampValid()) {
       return {};
     }
     extra.insert(extra.end(), std::make_move_iterator(fields.begin()), std::make_move_iterator(fields.end()));
     return extra;
   }
-  const GString temporary(g_dir_make_tmp("luciole-metadata-XXXXXX", nullptr));
-  if (!temporary) {
-    return fields;
-  }
-  struct Cleanup {
-    std::filesystem::path path;
-    ~Cleanup() {
-      std::error_code error;
-      std::filesystem::remove_all(path, error);
+  // The media extraction is shared with the list columns through the stamp-keyed cache: one ffprobe per file state.
+  if (media) {
+    if (const auto cached = cachedMediaProbe(probeStamp)) {
+      if (!stampValid()) {
+        return {};
+      }
+      auto extra = mediaProbeFields(*cached);
+      extra.insert(extra.end(), std::make_move_iterator(fields.begin()), std::make_move_iterator(fields.end()));
+      return extra;
     }
-  } cleanup{temporary.get()};
-  const auto output = cleanup.path / "result";
-  const Fd capture(::open(output.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
-  if (!capture.valid()) {
-    return fields;
   }
-  std::vector<std::string> args;
-  std::uint64_t fileLimit = 65536;
+  std::optional<std::string> data;
   if (image) {
     const auto maximum =
         std::min(kMaxEncodedImageBytes, static_cast<std::size_t>(std::max(1, options.maxFileMiB)) * 1024U * 1024U);
     if (static_cast<std::uint64_t>(before.st_size) > maximum) {
       return fields;
     }
-    args = {"/proc/self/exe", "--preview-metadata-worker", mime, std::to_string(maximum)};
-    fileLimit = std::max<std::uint64_t>(maximum, kProviderMemoryBytes);
+    data = captureImageWorker(mime, maximum, input.get(), cancel);
   } else if (media) {
-    args = {
-        "ffprobe",
-        "-v",
-        "error",
-        "-max_alloc",
-        "67108864",
-        "-probesize",
-        "8388608",
-        "-analyzeduration",
-        "2000000",
-        "-max_streams",
-        "32",
-        "-threads",
-        "1",
-        "-protocol_whitelist",
-        "file,pipe",
-        "-of",
-        "json",
-        "-show_entries",
-        "format=format_long_name,duration,bit_rate:format_tags=title,artist,album,track,date:stream=codec_type,codec_"
-        "name,width,height,avg_frame_rate,pix_fmt,color_space,nb_frames,duration,sample_rate,channels,channel_layout,"
-        "bits_per_sample,bit_rate:stream_disposition=attached_pic:stream_side_data=rotation",
-        "/proc/self/fd/3"
-    };
+    data = captureProvider({kMediaProbeArguments.begin(), kMediaProbeArguments.end()}, input.get(), cancel);
   } else {
-    args = {"pdfinfo", "-enc", "UTF-8", "/proc/self/fd/3"};
+    data = captureProvider({"pdfinfo", "-enc", "UTF-8", "/proc/self/fd/3"}, input.get(), cancel);
   }
-  const auto success = runProviderProcess(std::move(args), input.get(), cancel, fileLimit, 2, capture.get());
-  struct stat after{}, named{};
-  if (g_cancellable_is_cancelled(cancel)
-      || ::fstat(input.get(), &after) < 0
-      || ::lstat(path->c_str(), &named) < 0
-      || stamp(before) != stamp(after)
-      || stamp(before) != stamp(named)) {
+  if (!stampValid()) {
     return {};
   }
-  if (!success) {
+  if (!data) {
     return fields;
   }
-  const auto bytes = readThumbnailFile(output, 65536);
-  if (!bytes) {
-    return fields;
+  MetadataFields extra;
+  if (image) {
+    extra = imageFields(*data);
+  } else if (media) {
+    const auto probe = parseMediaProbe(*data);
+    rememberMediaProbe(probeStamp, probe);
+    extra = mediaProbeFields(probe);
+  } else {
+    extra = parsePdfMetadata(*data);
   }
-  const std::string_view data(reinterpret_cast<const char*>(bytes->data()), bytes->size());
-  auto extra = image ? imageFields(data) : media ? parseMediaMetadata(data) : parsePdfMetadata(data);
   extra.insert(extra.end(), std::make_move_iterator(fields.begin()), std::make_move_iterator(fields.end()));
   return extra;
+}
+
+luciole::EntryMedia
+luciole::probeEntryMediaFacts(const std::string& path, const std::string& contentType, const CancelToken& token) {
+  auto* cancel = gioCancellable(token);
+  const bool image = contentType.starts_with("image/"),
+             media = contentType.starts_with("video/") || contentType.starts_with("audio/");
+  if ((!image && !media) || g_cancellable_is_cancelled(cancel)) {
+    return {};
+  }
+  const Fd input(::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+  struct stat before;
+  if (!input.valid() || ::fstat(input.get(), &before) < 0 || !S_ISREG(before.st_mode) || before.st_size <= 0) {
+    return {};
+  }
+  // The facts only describe the file that was read; a changed file answers nothing.
+  const auto unchanged = [&] {
+    struct stat after{}, named{};
+    return !g_cancellable_is_cancelled(cancel)
+        && ::fstat(input.get(), &after) == 0
+        && ::lstat(path.c_str(), &named) == 0
+        && stamp(before) == stamp(after)
+        && stamp(before) == stamp(named);
+  };
+  if (image) {
+    if (static_cast<std::uint64_t>(before.st_size) > kMaxEncodedImageBytes) {
+      return {};
+    }
+    const auto data = captureImageWorker(contentType, kMaxEncodedImageBytes, input.get(), cancel);
+    return data && unchanged() ? imageFacts(*data) : EntryMedia{};
+  }
+  // The preview's media branch shares this extraction through the stamp-keyed cache; a changed stamp re-probes.
+  const auto stampText = stamp(before);
+  if (const auto cached = cachedMediaProbe(stampText)) {
+    return unchanged() ? cached->facts : EntryMedia{};
+  }
+  const auto data = captureProvider({kMediaProbeArguments.begin(), kMediaProbeArguments.end()}, input.get(), cancel);
+  if (!data || !unchanged()) {
+    return {};
+  }
+  const auto probe = parseMediaProbe(*data);
+  rememberMediaProbe(stampText, probe);
+  return probe.facts;
 }

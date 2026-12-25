@@ -28,12 +28,12 @@ It offers grid, list and Miller column views, tabs, split view and rich file pre
 
 <table>
   <tr>
-    <td><a href="assets/screenshots/quick-look.png"><img src="assets/screenshots/quick-look.png" alt="Quick Look dialog previewing a wallpaper over the grid view" width="440" /></a></td>
+    <td><a href="assets/screenshots/quick-look.png"><img src="assets/screenshots/quick-look.png" alt="Quick Look dialog previewing a painting over the grid view" width="440" /></a></td>
     <td><a href="assets/screenshots/list-grouped.png"><img src="assets/screenshots/list-grouped.png" alt="Downloads in list view, grouped by type, with the preview pane" width="440" /></a></td>
   </tr>
   <tr>
     <td><a href="assets/screenshots/columns-text-preview.png"><img src="assets/screenshots/columns-text-preview.png" alt="Column view with a Markdown file previewed as text" width="440" /></a></td>
-    <td><a href="assets/screenshots/split-view.png"><img src="assets/screenshots/split-view.png" alt="Split view with a wallpaper grid and the Downloads list" width="440" /></a></td>
+    <td><a href="assets/screenshots/split-view.png"><img src="assets/screenshots/split-view.png" alt="Split view with a grid of paintings and the Downloads list" width="440" /></a></td>
   </tr>
 </table>
 
@@ -79,7 +79,7 @@ Open Settings with Ctrl+, or from the main menu; changes apply immediately. For 
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development builds, code style, architecture and checks. Bug reports are always welcome on the [issue tracker](https://github.com/noctalia-dev/luciole/issues); help and discussion happen on [Discord](https://discord.noctalia.dev).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development builds, code style, architecture and checks. Bug reports and questions go to the [issue tracker](https://github.com/noctalia-dev/luciole/issues); [Discord](https://discord.noctalia.dev) is for community chat, not support.
 
 Translations are welcome on [Noctalia Translate](https://i18n.noctalia.dev).
 

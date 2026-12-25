@@ -696,9 +696,12 @@ void TransferController::syncConflict() {
   }
   const bool archive = job->kind() == JobKind::Archive;
   const bool restore = job->kind() == JobKind::Restore;
+  const bool extracting = archive && conflict->sourceDirectory;
+  const bool protectedFolder = (archive || restore) && conflict->involvesFolder();
   const bool permanentReplace = !archive && !restore;
   const ActiveConflict active{.job = job->id(), .conflict = conflict->id};
-  const float width = m_page.dialogWidth(DialogWidth::Medium);
+  const auto tier = extracting ? DialogWidth::Small : DialogWidth::Medium;
+  const float width = m_page.dialogWidth(tier);
   auto facts = [&](const std::string& title, bool folder, std::optional<std::uint64_t> bytes,
                    std::optional<std::uint64_t> modified) {
     std::string description =
@@ -735,15 +738,17 @@ void TransferController::syncConflict() {
       m_page.dismissPopup();
     }
   };
+  const auto title = extracting ? i18n::tr("archive.conflict.extract-title") : i18n::tr("transfer.conflict.title");
+  const auto folderHint = extracting   ? i18n::tr("archive.conflict.extract-hint")
+      : protectedFolder                ? i18n::tr("transfer.conflict.replace-unavailable")
+      : conflict->canMerge && !archive ? i18n::tr("transfer.conflict.merge-hint")
+                                       : i18n::tr("transfer.conflict.replace-folder-hint");
   Button* keepBoth = nullptr;
   auto root = ui::column(
       {.align = FlexAlign::Stretch},
-      luciole::dialogHeader(
-          i18n::tr("transfer.conflict.title"), "alert-triangle",
-          [choose] { choose(luciole::TransferConflictChoice::Cancel); }
-      ),
+      luciole::dialogHeader(title, "alert-triangle", [choose] { choose(luciole::TransferConflictChoice::Cancel); }),
       ui::label(
-          {.text = conflict->name,
+          {.text = extracting ? luciole::locationEditText(conflict->destination) : conflict->name,
            .maxWidth = width - 24.0F,
            .maxLines = 2,
            .configure = [](Label& name) { name.setUseMarkup(false); }}
@@ -760,7 +765,10 @@ void TransferController::syncConflict() {
       ),
       ui::separator({}),
       ui::row(
-          {.align = FlexAlign::Start, .gap = Style::spaceMd},
+          {.align = FlexAlign::Start,
+           .gap = Style::spaceMd,
+           .visible = !extracting,
+           .participatesInLayout = !extracting},
           facts(
               i18n::tr("transfer.conflict.incoming-label"), conflict->sourceDirectory, conflict->sourceSize,
               conflict->sourceModified
@@ -771,15 +779,13 @@ void TransferController::syncConflict() {
           )
       ),
       ui::label(
-          {.text = restore                      ? i18n::tr("transfer.conflict.replace-unavailable")
-               : conflict->canMerge && !archive ? i18n::tr("transfer.conflict.merge-hint")
-                                                : i18n::tr("transfer.conflict.replace-folder-hint"),
+          {.text = folderHint,
            .fontSize = Style::fontSizeCaption,
            .color = colorSpecFromRole(ColorRole::OnSurfaceVariant),
            .maxWidth = width - 24.0F,
-           .maxLines = 2,
-           .visible = conflict->destinationDirectory,
-           .participatesInLayout = conflict->destinationDirectory}
+           .maxLines = extracting ? 4 : 2,
+           .visible = extracting || conflict->destinationDirectory,
+           .participatesInLayout = extracting || conflict->destinationDirectory}
       ),
       ui::label(
           {.text = i18n::tr("transfer.conflict.replace-permanent"),
@@ -803,8 +809,11 @@ void TransferController::syncConflict() {
                .maxLines = 2}
           )
       ),
+      // Keep every extraction choice clear of a second click on the preceding dialog's Extract button.
       ui::row(
-          {.align = FlexAlign::Center, .justify = FlexJustify::End, .gap = Style::spaceSm},
+          {.align = FlexAlign::Center,
+           .justify = extracting ? FlexJustify::Center : FlexJustify::End,
+           .gap = Style::spaceSm},
           ui::button(
               {.text = i18n::tr("common.cancel"),
                .variant = ButtonVariant::Default,
@@ -830,17 +839,18 @@ void TransferController::syncConflict() {
           ),
           ui::button(
               {.text = i18n::tr("common.replace"),
-               .enabled = !restore || (!conflict->sourceDirectory && !conflict->destinationDirectory),
+               .enabled = !protectedFolder,
                .variant = ButtonVariant::Destructive,
-               .tooltip = restore && (conflict->sourceDirectory || conflict->destinationDirectory)
-                   ? i18n::tr("transfer.conflict.replace-unavailable-short")
-                   : i18n::tr("transfer.conflict.replace"),
+               .tooltip = protectedFolder ? i18n::tr("transfer.conflict.replace-unavailable-short")
+                                          : i18n::tr("transfer.conflict.replace"),
+               .visible = !extracting,
+               .participatesInLayout = !extracting,
                .onClick = [choose] { choose(luciole::TransferConflictChoice::Replace); }}
           )
       )
   );
   luciole::applyDialogStyle(*root);
-  m_page.showDialog(std::move(root), DialogWidth::Medium);
+  m_page.showDialog(std::move(root), tier);
   if (m_page.popupSurface() != nullptr) {
     m_page.activePopup().bind(ActivePopup::Kind::TransferConflict, [this] {
       if (const auto shown = std::exchange(m_activeConflict, std::nullopt)) {

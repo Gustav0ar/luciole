@@ -110,6 +110,7 @@
       "reset-column-visibility": "Återställ kolumnsynlighet",
       "reset-column-width": "Återställ kolumnbredd",
       "reset-column-widths": "Återställ alla kolumnbredder",
+      "search-field": "Sökfält",
       "separator-missing": "Den här avskiljaren är inte längre tillgänglig.",
       "show-all-columns": "Visa alla kolumner",
       "sibling-folders": "Mappar på samma nivå",
@@ -350,6 +351,7 @@
     "error": {
       "backend-failed": "Arkivets bakomliggande funktion misslyckades.",
       "cancelled": "Arkivåtgärden avbröts.",
+      "damaged": "Arkivet är skadat eller ofullständigt.",
       "expanded-size-limit": "Arkivet överskrider gränsen för uppackad storlek.",
       "extract-start-failed": "Kunde inte starta uppackningen.",
       "item-open-failed": "Kunde inte öppna arkivobjekt",
@@ -483,6 +485,7 @@
       "command-required": "Krypterade 7z- och RAR-arkiv kräver att 7-Zip-kommandot (7zz eller 7z) är installerat.",
       "encrypted-links-unsupported": "Krypterade metadata för 7z-länkar stöds ännu inte.",
       "extract-limit": "7-Zip-kommandot kunde inte packa upp arkivet inom sina gränser.",
+      "header-invalid": "7z-arkivets huvud är skadat eller ofullständigt.",
       "header-unlock-failed": "Kunde inte låsa upp 7z-huvudet.",
       "listing-invalid": "7-Zip-kommandot returnerade en ogiltig lista.",
       "members-unlock-failed": "Kunde inte låsa upp markerade 7z-poster.",
@@ -2147,6 +2150,10 @@
       "placeholder": "Sök i inställningar",
       "title": "Inställningar – Sök"
     },
+    "search-field": {
+      "hint": "Visas fortfarande vid sökning eller filtrering",
+      "label": "Sökfält"
+    },
     "section": {
       "appearance": "Utseende",
       "file-picker": "Filväljare",
@@ -2251,6 +2258,10 @@
     "terminal-command": {
       "hint": "Till exempel foot eller kitty. Lämna tomt för att använda $TERMINAL, därefter automatisk identifiering.",
       "label": "Terminalkommando"
+    },
+    "thumbnail-checkerboard": {
+      "hint": "Visa ett rutmönster bakom genomskinliga områden i miniatyrbilder",
+      "label": "Rutmönster för transparens"
     },
     "thumbnail-size-limit": {
       "hint": "Större filer får inga miniatyrbilder; video och ljud omfattas inte av gränsen",
@@ -2472,6 +2483,7 @@
       "home": "Hem",
       "music": "Musik",
       "pictures": "Bilder",
+      "projects": "Projekt",
       "public": "Publikt",
       "templates": "Mallar",
       "trash": "Papperskorg",
@@ -2993,9 +3005,13 @@
       "place-failed": "Kunde inte placera objektet på målet",
       "prepare-failed": "Kunde inte förbereda målet",
       "previous-retained": "Det tidigare målobjektet ändrades och sparades i {name}",
+      "rclone-copy-only": "Endast vanliga filer och mappar kan kopieras till en rclone-montering. Använd Kopiera och kontrollera uppladdningen innan originalen tas bort.",
+      "rclone-partial": "{error} Kontrollera om det finns ofullständiga filer i {path}.",
+      "rclone-replace": "Den här rclone-monteringen kan inte ersätta befintliga objekt på ett säkert sätt. Välj Behåll båda eller Hoppa över.",
       "remove-merged-failed": "Kunde inte ta bort den tomma sammanslagna källmappen",
       "remove-staging-failed": "Kunde inte ta bort mellanlagringen före sammanslagning: {name}",
       "replace-removes-source": "Ersättningen skulle ta bort överföringskällan.",
+      "replace-unsupported": "Det här filsystemet kan inte ersätta befintliga objekt på ett säkert sätt. Välj Behåll båda eller Hoppa över.",
       "source-changed": "Källmappen ändrades.",
       "source-replaced": "Källmappen flyttades eller ersattes.",
       "special-file": "Specialfiler kan inte överföras.",

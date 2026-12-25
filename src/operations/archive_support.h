@@ -72,7 +72,7 @@ namespace luciole::archive_work {
   };
   struct Stage {
     std::string path;
-    // Extraction stages beside its destination; member opening and compression use temporary storage.
+    // Compression and extraction stage beside their destinations; member opening uses temporary storage.
     explicit Stage(const std::filesystem::path& parent = {}) {
       std::error_code ignored;
       const auto directory = parent.empty() ? std::filesystem::temp_directory_path(ignored) : parent;
@@ -102,12 +102,15 @@ namespace luciole::archive_work {
   std::vector<std::string> parts(const std::string& name);
   std::string join(const std::vector<std::string>& components);
   std::string safePath(const std::string& name, const Work& work);
-  std::string linkTarget(const std::string& path, const std::string& target, const Work& work);
-  void validateLinks(const std::map<std::string, std::string>& links, Work& work);
+  // Check stored targets using archive names only. An empty result means the link stays inside.
+  std::string linkWarning(
+      const std::string& path, const std::string& target, const std::map<std::string, std::string>& links, Work& work
+  );
   std::string leaf(const std::string& path);
   std::string parentName(const std::string& path);
   std::string native(const Location& location);
   std::pair<std::string, std::string> destinationParts(const Location& destination);
-  [[noreturn]] void archiveError(struct archive* value, Work& work);
-  void requireArchive(int status, struct archive* value, Work& work);
+  // reading: libarchive fails without a message mostly on damaged or truncated input.
+  [[noreturn]] void archiveError(struct archive* value, Work& work, bool reading = false);
+  void requireArchive(int status, struct archive* value, Work& work, bool reading = false);
 } // namespace luciole::archive_work

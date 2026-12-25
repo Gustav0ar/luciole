@@ -30,8 +30,9 @@ namespace luciole {
         ThumbnailPurpose purpose = ThumbnailPurpose::Thumbnail
     );
     static int pixelSizeClass(int pixels, ThumbnailPurpose purpose);
-    // The largest ready image of `source` at any size and purpose.
-    std::shared_ptr<const FileIconImage> prepared(const DirectoryEntry& source);
+    // With a row size, borrow only the matching thumbnail. Previews and drags use the largest ready image.
+    std::shared_ptr<const FileIconImage>
+    prepared(const DirectoryEntry& source, std::optional<int> thumbnailPixels = {});
     bool touch(const std::shared_ptr<const FileIconImage>& image, bool visible);
     void synchronizeSources(const DirectorySnapshot& snapshot);
     void setOptions(ThumbnailOptions options);

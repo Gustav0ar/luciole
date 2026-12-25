@@ -43,10 +43,12 @@
 #include <vector>
 
 namespace {
-  // Matches Input's internal kTextInnerInset so frameless inline text aligns with the underlying row/tile label.
+  // Matches Input's internal kTextInnerInset so inline text aligns with the underlying row/tile label.
   constexpr float kInputTextInnerInset = 3.0F;
   constexpr float kInlineMinHeight = 26.0F;
   constexpr float kInlineMinWidth = 48.0F;
+  // Widens the field so its focus ring clears the text. Compact grid tiles leave only 4 px beside the label.
+  constexpr float kInlinePaddingH = Style::focusRingWidth;
   constexpr float kInlineErrorGap = 2.0F;
   constexpr float kInlineErrorBarWidth = 2.0F;
   constexpr float kInlineErrorPaddingV = 3.0F;
@@ -68,12 +70,20 @@ void RenameController::buildInlineEditor(Node& filePane) {
   clip->setParticipatesInLayout(false);
   clip->setVisible(false);
   clip->setZIndex(20);
+  // Input's own frame fills with Surface while focused, which is the pane's color, so the field draws its own.
+  clip->addChild(
+      ui::box(
+          {.out = &m_inlineFrame,
+           .fill = colorSpecFromRole(ColorRole::SurfaceContainerHigh),
+           .styleRadius = Style::radiusMd}
+      )
+  );
   clip->addChild(
       ui::input(
           {.out = &m_inlineInput,
            .fontSize = Style::fontSizeBody,
            .controlHeight = kInlineMinHeight,
-           .horizontalPadding = 0.0F,
+           .horizontalPadding = kInlinePaddingH,
            .frameVisible = false,
            .onChange =
                [this](const std::string&) {
@@ -652,6 +662,7 @@ void RenameController::clearInlineError() {
 
 void RenameController::syncInlineErrorVisual() {
   if (m_inlineInput == nullptr
+      || m_inlineFrame == nullptr
       || m_inlineErrorBanner == nullptr
       || m_inlineErrorBar == nullptr
       || m_inlineErrorLabel == nullptr) {
@@ -660,6 +671,9 @@ void RenameController::syncInlineErrorVisual() {
   const bool hasError = !m_inlineError.empty();
   const std::string& text = hasError ? m_inlineError : m_inlineHint;
   m_inlineInput->setInvalid(hasError);
+  m_inlineFrame->setBorder(
+      hasError ? colorSpecFromRole(ColorRole::Error) : focusRingColorSpec(), Style::focusRingWidth
+  );
   const auto role = hasError ? ColorRole::Error : ColorRole::OnSurfaceVariant;
   m_inlineErrorBar->setFill(colorSpecFromRole(role));
   m_inlineErrorLabel->setColor(colorSpecFromRole(role));
@@ -754,7 +768,10 @@ void RenameController::syncInlineTarget() {
 }
 
 void RenameController::layoutInline(Renderer& renderer) {
-  if (m_inlineClip == nullptr || m_inlineInput == nullptr || m_inlineErrorBanner == nullptr) {
+  if (m_inlineClip == nullptr
+      || m_inlineFrame == nullptr
+      || m_inlineInput == nullptr
+      || m_inlineErrorBanner == nullptr) {
     return;
   }
   if (!editingFile()) {
@@ -789,9 +806,10 @@ void RenameController::layoutInline(Renderer& renderer) {
   }
   const float inputH = std::max(kInlineMinHeight, labelRect->height + kInputTextInnerInset * 2.0F);
   const float labelCenterY = labelRect->y + labelRect->height * 0.5F;
-  const float inputX = labelRect->x - kInputTextInnerInset;
+  const float inputX = labelRect->x - kInputTextInnerInset - kInlinePaddingH;
   const float inputY = std::round(labelCenterY - inputH * 0.5F);
-  const float inputW = std::max(kInlineMinWidth, labelRect->width + kInputTextInnerInset * 2.0F);
+  const float inputW =
+      std::max(kInlineMinWidth, labelRect->width + kInputTextInnerInset * 2.0F) + kInlinePaddingH * 2.0F;
 
   const float clipLeft = std::max(inputX, viewport.x);
   const float clipTop = std::max(inputY, viewport.y);
@@ -814,8 +832,10 @@ void RenameController::layoutInline(Renderer& renderer) {
   m_inlineClip->setVisible(true);
   m_inlineClip->setPosition(hostX, hostY);
   m_inlineClip->setFrameSize(clipRight - clipLeft, clipBottom - clipTop);
+  const LayoutRect fieldRect{inputX - clipLeft, inputY - clipTop, inputW, inputH};
+  m_inlineFrame->arrange(renderer, fieldRect);
   m_inlineInput->setControlHeight(inputH);
-  m_inlineInput->arrange(renderer, {inputX - clipLeft, inputY - clipTop, inputW, inputH});
+  m_inlineInput->arrange(renderer, fieldRect);
 
   const std::string& noteText = !m_inlineError.empty() ? m_inlineError : m_inlineHint;
   if (noteText.empty()) {

@@ -65,7 +65,11 @@ namespace {
       if (work.progress.sourceStamp.empty()) {
         work.progress.sourceStamp = original;
       } else if (work.progress.sourceStamp != original) {
-        throwFileError(FileErrorKind::Changed, i18n::tr("archive.reader.changed-during-password"));
+        throwFileError(
+            FileErrorKind::Changed,
+            passwords && !passwords->values.empty() ? i18n::tr("archive.reader.changed-during-password")
+                                                    : i18n::tr("archive.reader.changed-reload")
+        );
       }
       initialize(passwords, raw);
     }
@@ -174,7 +178,7 @@ namespace {
               },
               nullptr, nullptr
           ),
-          value.get(), work
+          value.get(), work, true
       );
       if (rar == RarInput::Rar4Encrypted || rar == RarInput::Rar5Encrypted) {
         // Libarchive cannot read encrypted RAR headers; the listing needs the password.
@@ -234,7 +238,7 @@ namespace {
         }
         return false;
       }
-      requireArchive(status, value.get(), work);
+      requireArchive(status, value.get(), work, true);
       if (single) {
         if (!xz && archive_filter_code(value.get(), 0) == ARCHIVE_FILTER_NONE) {
           throwFileError(FileErrorKind::InvalidArgument, i18n::tr("archive.reader.not-compressed"));
@@ -250,7 +254,7 @@ namespace {
     }
     void skip() {
       if (!sevenzip) {
-        requireArchive(archive_read_data_skip(value.get()), value.get(), work);
+        requireArchive(archive_read_data_skip(value.get()), value.get(), work, true);
       }
     }
   };
@@ -282,7 +286,7 @@ namespace {
       if (status == ARCHIVE_EOF) {
         break;
       }
-      requireArchive(status, raw.value.get(), work);
+      requireArchive(status, raw.value.get(), work, true);
       if (offset < 0 || static_cast<std::uint64_t>(offset) != total || size > budget - total) {
         throwFileError(FileErrorKind::Unsupported, i18n::tr("archive.reader.container-limit"));
       }
@@ -364,7 +368,6 @@ namespace {
       } else if (type == AE_IFLNK) {
         entry.kind = ArchiveEntryKind::Symlink;
         entry.link = bounded(archive_entry_symlink(header));
-        (void)linkTarget(path, entry.link, reader.work);
       } else {
         throwFileError(FileErrorKind::Unsupported, i18n::tr("archive.entry.special-unsupported"));
       }
@@ -447,7 +450,11 @@ namespace {
         links.emplace(entry.path, entry.link);
       }
     }
-    validateLinks(links, reader.work);
+    for (auto& entry : result->entries) {
+      if (entry.kind == ArchiveEntryKind::Symlink) {
+        entry.linkNeedsReview = !linkWarning(entry.path, entry.link, links, reader.work).empty();
+      }
+    }
     result->encrypted = result->encrypted || reader.nativeSevenZip();
     result->expandedBytes = reader.work.expanded;
     result->format = archive_format_name(reader.value.get()) ? std::string(archive_format_name(reader.value.get()))
@@ -493,7 +500,7 @@ namespace {
       if (status == ARCHIVE_EOF) {
         break;
       }
-      requireArchive(status, reader.value.get(), reader.work);
+      requireArchive(status, reader.value.get(), reader.work, true);
       if (offset < 0
           || static_cast<std::uint64_t>(offset) < end
           || size > static_cast<std::uint64_t>(INT64_MAX) - static_cast<std::uint64_t>(offset)
@@ -666,13 +673,45 @@ namespace {
         const auto& entry = contents.entries[entries.at(path)];
         if (entry.kind == ArchiveEntryKind::Symlink) {
           const auto rebased = path.substr(prefix);
-          (void)linkTarget(rebased, entry.link, work);
           links.emplace(rebased, entry.link);
         }
       }
-      validateLinks(links, work);
+      // A file offer has no interactive extraction step. Keep its stricter check
+      // against the rebased paths that would actually be handed to the receiver.
+      for (const auto& [path, target] : links) {
+        if (auto warning = linkWarning(path, target, links, work); !warning.empty()) {
+          throwFileError(FileErrorKind::InvalidArgument, warning);
+        }
+      }
     }
     return wanted;
+  }
+  std::vector<std::size_t> selectedLinkWarnings(
+      const ArchiveCatalog& contents, const std::map<std::string, std::size_t>& entries,
+      const std::set<std::string>& wanted, Work& work
+  ) {
+    // A partial selection can change how a later ".." resolves. Reuse the
+    // catalog check when the selection includes every entry.
+    const bool complete = wanted.size() == contents.entries.size();
+    std::vector<std::size_t> result;
+    std::map<std::string, std::string> links;
+    for (const auto& path : wanted) {
+      work.check();
+      const auto& entry = contents.entries[entries.at(path)];
+      if (complete) {
+        if (entry.linkNeedsReview) {
+          result.push_back(entries.at(path));
+        }
+      } else if (entry.kind == ArchiveEntryKind::Symlink) {
+        links.emplace(path, entry.link);
+      }
+    }
+    for (const auto& [path, target] : links) {
+      if (!linkWarning(path, target, links, work).empty()) {
+        result.push_back(entries.at(path));
+      }
+    }
+    return result;
   }
 } // namespace
 
@@ -683,12 +722,13 @@ luciole::archive_work::Prepared luciole::archive_work::inspect(
   const ArchiveLocale locale;
   auto work = workFor(limits, cancel, progress);
   Reader reader(source, work, &passwords);
-  return {.stage = {}, .catalog = ::catalog(reader), .output = std::nullopt, .exported = {}};
+  return {.stage = {}, .catalog = ::catalog(reader), .output = std::nullopt, .exported = {}, .reviewLinks = {}};
 }
 luciole::archive_work::Prepared luciole::archive_work::extract(
     const Location& source, const Location& destination, const std::vector<std::string>& selected,
     const std::shared_ptr<const ArchiveCatalog>& expected, ExtractMode mode, ArchiveLimits limits,
-    const CancelToken& cancel, Progress& progress, const Passwords& passwords
+    const CancelToken& cancel, Progress& progress, const Passwords& passwords,
+    std::optional<ArchiveLinkChoice> linkChoice
 ) {
   const ArchiveLocale locale;
   auto work = workFor(limits, cancel, progress);
@@ -704,6 +744,41 @@ luciole::archive_work::Prepared luciole::archive_work::extract(
     throwFileError(FileErrorKind::Changed, i18n::tr("archive.reader.changed-before-extract"));
   }
   const bool open = mode == ExtractMode::Open;
+  std::map<std::string, std::size_t> entries;
+  for (std::size_t i = 0; i < contents->entries.size(); ++i) {
+    entries.emplace(contents->entries[i].path, i);
+  }
+  auto wanted = wantedEntries(*contents, entries, selected, mode, work);
+  if (open
+      && (wanted.size() != 1
+          || contents->entries[entries.at(*wanted.begin())].kind == ArchiveEntryKind::Directory
+          || contents->entries[entries.at(*wanted.begin())].kind == ArchiveEntryKind::Symlink)) {
+    throwFileError(FileErrorKind::InvalidArgument, i18n::tr("archive.reader.open-one-member"));
+  }
+  if (mode == ExtractMode::Publish) {
+    // A decision covers only the reviewed paths and literal targets, even on a
+    // filesystem where the archive stamp alone might miss a same-size edit.
+    if (linkChoice
+        && (!expected || !std::ranges::equal(expected->entries, contents->entries, [](const auto& a, const auto& b) {
+             return a.kind == b.kind && a.path == b.path && a.link == b.link;
+           }))) {
+      throwFileError(FileErrorKind::Changed, i18n::tr("archive.reader.changed-reload"));
+    }
+    auto review = selectedLinkWarnings(*contents, entries, wanted, work);
+    if (!review.empty() && !linkChoice) {
+      return {
+          .stage = {}, .catalog = std::move(contents), .output = {}, .exported = {}, .reviewLinks = std::move(review)
+      };
+    }
+    if (linkChoice == ArchiveLinkChoice::Skip) {
+      for (const auto index : review) {
+        wanted.erase(contents->entries[index].path);
+      }
+      if (wanted.empty()) {
+        return {.stage = {}, .catalog = std::move(contents), .output = {}, .exported = {}, .reviewLinks = {}};
+      }
+    }
+  }
   const auto [destinationParent, destinationName] =
       mode == ExtractMode::Publish ? destinationParts(destination) : std::pair<std::string, std::string>{"", "member"};
   // Published payloads stage beside the output folder, outside anything conflict handling may replace, so a small
@@ -720,17 +795,6 @@ luciole::archive_work::Prepared luciole::archive_work::extract(
   }
   const auto payload = opened(::open(payloadPath.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
   const auto data = opened(::open(dataPath.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-  std::map<std::string, std::size_t> entries;
-  for (std::size_t i = 0; i < contents->entries.size(); ++i) {
-    entries.emplace(contents->entries[i].path, i);
-  }
-  const auto wanted = wantedEntries(*contents, entries, selected, mode, work);
-  if (open
-      && (wanted.size() != 1
-          || contents->entries[entries.at(*wanted.begin())].kind == ArchiveEntryKind::Directory
-          || contents->entries[entries.at(*wanted.begin())].kind == ArchiveEntryKind::Symlink)) {
-    throwFileError(FileErrorKind::InvalidArgument, i18n::tr("archive.reader.open-one-member"));
-  }
   const auto body = [&](const std::string& path) {
     std::set<std::string> seen;
     auto current = path;
@@ -883,10 +947,11 @@ luciole::archive_work::Prepared luciole::archive_work::extract(
       }
     }
   }
+  // All files and directories are complete before the first link is created.
+  // Never resolve the stored target or access it on the host.
   for (const auto& path : wanted) {
     const auto& entry = contents->entries[entries.at(path)];
     if (entry.kind == ArchiveEntryKind::Symlink) {
-      (void)linkTarget(path, entry.link, work);
       auto parent = directoryAt(payload.get(), entry.parent);
       if (::symlinkat(entry.link.c_str(), parent.get(), entry.name.c_str()) != 0) {
         systemError(i18n::tr("archive.extract.link-failed"));
@@ -909,6 +974,7 @@ luciole::archive_work::Prepared luciole::archive_work::extract(
       .catalog = std::move(contents),
       .output = output,
       .expandedBytes = logicalBytes,
-      .exported = std::move(exported)
+      .exported = std::move(exported),
+      .reviewLinks = {}
   };
 }

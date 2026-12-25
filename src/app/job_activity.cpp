@@ -493,6 +493,10 @@ namespace {
       case luciole::ArchivePhase::Cleaning:
         phaseLabel = i18n::tr("jobs.phase.cleaning-up");
         break;
+      case luciole::ArchivePhase::WaitingLinks:
+        phaseLabel = i18n::tr("jobs.phase.awaiting-confirmation");
+        activity.canReview = true;
+        break;
       case luciole::ArchivePhase::WaitingPassword:
         phaseLabel = i18n::tr("jobs.phase.awaiting-password");
         activity.canReview = true;

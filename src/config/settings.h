@@ -2,6 +2,7 @@
 
 #include "config/diagnostic.h"
 #include "config/keybinds.h"
+#include "fs/archive_type.h"
 #include "fs/atomic_file.h"
 #include "model/directory_options.h"
 #include "model/thumbnail_options.h"
@@ -25,16 +26,20 @@ namespace luciole {
     bool alwaysShowFullPath = false;
     bool singleClickLocationEdit = false;
     bool browseArchives = true; // Open browses archives in Luciole instead of the default application.
+    ArchiveFormat archiveFormat = ArchiveFormat::Zip;
+    ArchiveCompressionLevel archiveCompressionLevel = ArchiveCompressionLevel::Balanced;
     bool confirmPermanentDeletion = true;
     bool confirmDriveRemoval = true;
     bool showPermanentDeletion = false;
     bool switchToNewTab = true;
+    bool tabsPerPane = true;
     bool restoreLastWindow = false;
     bool singleWindow = false;
     ViewMode viewMode = ViewMode::List;
     bool rememberFolderViews = false; // Sort and view mode changes apply to the current folder only.
     bool showHidden = false;
     bool showBackups = true;
+    bool showFileTooltips = true;
     bool alwaysShowTabBar = true;
     bool centerTabs = false;
     bool alwaysShowStatusBar = false;
@@ -112,10 +117,13 @@ namespace luciole {
     AlwaysShowFullPath,
     SingleClickLocationEdit,
     BrowseArchives,
+    ArchiveFormat,
+    ArchiveCompressionLevel,
     ConfirmPermanentDeletion,
     ConfirmDriveRemoval,
     ShowPermanentDeletion,
     SwitchToNewTab,
+    TabsPerPane,
     RestoreLastWindow,
     SingleWindow,
     ShowHidden,
@@ -159,6 +167,8 @@ namespace luciole {
     ShowModifiedCaption,
     ShowEmblems,
     SelectionGutters,
+    ShowFileTooltips,
+    ThumbnailCheckerboard,
     SidebarWidth,
     ShowSidebar,
     SidebarTree,
@@ -194,6 +204,24 @@ namespace luciole {
     ShowPermissionsColumn,
     ShowLocationColumn,
     ShowItemsColumn,
+    ShowDimensionsColumn,
+    ShowDurationColumn,
+    ShowBitRateColumn,
+    ShowAudioCodecColumn,
+    ShowVideoCodecColumn,
+    ShowDatePhotographedColumn,
+    ShowWidthColumn,
+    ShowHeightColumn,
+    ShowOrientationColumn,
+    ShowAlbumColumn,
+    ShowArtistColumn,
+    ShowGenreColumn,
+    ShowReleaseYearColumn,
+    ShowTrackColumn,
+    ShowAspectRatioColumn,
+    ShowColorSpaceColumn,
+    ShowFrameRateColumn,
+    ShowPixelFormatColumn,
     ColumnOrder,
     NameColumnWidth,
     TypeColumnWidth,
@@ -206,6 +234,24 @@ namespace luciole {
     PermissionsColumnWidth,
     LocationColumnWidth,
     ItemsColumnWidth,
+    DimensionsColumnWidth,
+    DurationColumnWidth,
+    BitRateColumnWidth,
+    AudioCodecColumnWidth,
+    VideoCodecColumnWidth,
+    DatePhotographedColumnWidth,
+    WidthColumnWidth,
+    HeightColumnWidth,
+    OrientationColumnWidth,
+    AlbumColumnWidth,
+    ArtistColumnWidth,
+    GenreColumnWidth,
+    ReleaseYearColumnWidth,
+    TrackColumnWidth,
+    AspectRatioColumnWidth,
+    ColorSpaceColumnWidth,
+    FrameRateColumnWidth,
+    PixelFormatColumnWidth,
     ThumbnailPolicy,
     ThumbnailMaxFileMib,
     ThumbnailCacheMib,
@@ -239,10 +285,15 @@ namespace luciole {
     static constexpr PreferenceKey<bool> AlwaysShowFullPath{Id::AlwaysShowFullPath};
     static constexpr PreferenceKey<bool> SingleClickLocationEdit{Id::SingleClickLocationEdit};
     static constexpr PreferenceKey<bool> BrowseArchives{Id::BrowseArchives};
+    static constexpr PreferenceKey<luciole::ArchiveFormat> ArchiveFormat{Id::ArchiveFormat};
+    static constexpr PreferenceKey<luciole::ArchiveCompressionLevel> ArchiveCompressionLevel{
+        Id::ArchiveCompressionLevel
+    };
     static constexpr PreferenceKey<bool> ConfirmPermanentDeletion{Id::ConfirmPermanentDeletion};
     static constexpr PreferenceKey<bool> ConfirmDriveRemoval{Id::ConfirmDriveRemoval};
     static constexpr PreferenceKey<bool> ShowPermanentDeletion{Id::ShowPermanentDeletion};
     static constexpr PreferenceKey<bool> SwitchToNewTab{Id::SwitchToNewTab};
+    static constexpr PreferenceKey<bool> TabsPerPane{Id::TabsPerPane};
     static constexpr PreferenceKey<bool> RestoreLastWindow{Id::RestoreLastWindow};
     static constexpr PreferenceKey<bool> SingleWindow{Id::SingleWindow};
     static constexpr PreferenceKey<bool> ShowHidden{Id::ShowHidden};
@@ -286,6 +337,8 @@ namespace luciole {
     static constexpr PreferenceKey<bool> ShowModifiedCaption{Id::ShowModifiedCaption};
     static constexpr PreferenceKey<bool> ShowEmblems{Id::ShowEmblems};
     static constexpr PreferenceKey<bool> SelectionGutters{Id::SelectionGutters};
+    static constexpr PreferenceKey<bool> ThumbnailCheckerboard{Id::ThumbnailCheckerboard};
+    static constexpr PreferenceKey<bool> ShowFileTooltips{Id::ShowFileTooltips};
     static constexpr PreferenceKey<int> SidebarWidth{Id::SidebarWidth};
     static constexpr PreferenceKey<bool> ShowSidebar{Id::ShowSidebar};
     static constexpr PreferenceKey<bool> SidebarTree{Id::SidebarTree};
@@ -321,6 +374,24 @@ namespace luciole {
     static constexpr PreferenceKey<bool> ShowPermissionsColumn{Id::ShowPermissionsColumn};
     static constexpr PreferenceKey<bool> ShowLocationColumn{Id::ShowLocationColumn};
     static constexpr PreferenceKey<bool> ShowItemsColumn{Id::ShowItemsColumn};
+    static constexpr PreferenceKey<bool> ShowDimensionsColumn{Id::ShowDimensionsColumn};
+    static constexpr PreferenceKey<bool> ShowDurationColumn{Id::ShowDurationColumn};
+    static constexpr PreferenceKey<bool> ShowBitRateColumn{Id::ShowBitRateColumn};
+    static constexpr PreferenceKey<bool> ShowAudioCodecColumn{Id::ShowAudioCodecColumn};
+    static constexpr PreferenceKey<bool> ShowVideoCodecColumn{Id::ShowVideoCodecColumn};
+    static constexpr PreferenceKey<bool> ShowDatePhotographedColumn{Id::ShowDatePhotographedColumn};
+    static constexpr PreferenceKey<bool> ShowWidthColumn{Id::ShowWidthColumn};
+    static constexpr PreferenceKey<bool> ShowHeightColumn{Id::ShowHeightColumn};
+    static constexpr PreferenceKey<bool> ShowOrientationColumn{Id::ShowOrientationColumn};
+    static constexpr PreferenceKey<bool> ShowAlbumColumn{Id::ShowAlbumColumn};
+    static constexpr PreferenceKey<bool> ShowArtistColumn{Id::ShowArtistColumn};
+    static constexpr PreferenceKey<bool> ShowGenreColumn{Id::ShowGenreColumn};
+    static constexpr PreferenceKey<bool> ShowReleaseYearColumn{Id::ShowReleaseYearColumn};
+    static constexpr PreferenceKey<bool> ShowTrackColumn{Id::ShowTrackColumn};
+    static constexpr PreferenceKey<bool> ShowAspectRatioColumn{Id::ShowAspectRatioColumn};
+    static constexpr PreferenceKey<bool> ShowColorSpaceColumn{Id::ShowColorSpaceColumn};
+    static constexpr PreferenceKey<bool> ShowFrameRateColumn{Id::ShowFrameRateColumn};
+    static constexpr PreferenceKey<bool> ShowPixelFormatColumn{Id::ShowPixelFormatColumn};
     static constexpr PreferenceKey<luciole::DetailsColumnOrder> ColumnOrder{Id::ColumnOrder};
     static constexpr PreferenceKey<int> NameColumnWidth{Id::NameColumnWidth};
     static constexpr PreferenceKey<int> TypeColumnWidth{Id::TypeColumnWidth};
@@ -333,6 +404,24 @@ namespace luciole {
     static constexpr PreferenceKey<int> PermissionsColumnWidth{Id::PermissionsColumnWidth};
     static constexpr PreferenceKey<int> LocationColumnWidth{Id::LocationColumnWidth};
     static constexpr PreferenceKey<int> ItemsColumnWidth{Id::ItemsColumnWidth};
+    static constexpr PreferenceKey<int> DimensionsColumnWidth{Id::DimensionsColumnWidth};
+    static constexpr PreferenceKey<int> DurationColumnWidth{Id::DurationColumnWidth};
+    static constexpr PreferenceKey<int> BitRateColumnWidth{Id::BitRateColumnWidth};
+    static constexpr PreferenceKey<int> AudioCodecColumnWidth{Id::AudioCodecColumnWidth};
+    static constexpr PreferenceKey<int> VideoCodecColumnWidth{Id::VideoCodecColumnWidth};
+    static constexpr PreferenceKey<int> DatePhotographedColumnWidth{Id::DatePhotographedColumnWidth};
+    static constexpr PreferenceKey<int> WidthColumnWidth{Id::WidthColumnWidth};
+    static constexpr PreferenceKey<int> HeightColumnWidth{Id::HeightColumnWidth};
+    static constexpr PreferenceKey<int> OrientationColumnWidth{Id::OrientationColumnWidth};
+    static constexpr PreferenceKey<int> AlbumColumnWidth{Id::AlbumColumnWidth};
+    static constexpr PreferenceKey<int> ArtistColumnWidth{Id::ArtistColumnWidth};
+    static constexpr PreferenceKey<int> GenreColumnWidth{Id::GenreColumnWidth};
+    static constexpr PreferenceKey<int> ReleaseYearColumnWidth{Id::ReleaseYearColumnWidth};
+    static constexpr PreferenceKey<int> TrackColumnWidth{Id::TrackColumnWidth};
+    static constexpr PreferenceKey<int> AspectRatioColumnWidth{Id::AspectRatioColumnWidth};
+    static constexpr PreferenceKey<int> ColorSpaceColumnWidth{Id::ColorSpaceColumnWidth};
+    static constexpr PreferenceKey<int> FrameRateColumnWidth{Id::FrameRateColumnWidth};
+    static constexpr PreferenceKey<int> PixelFormatColumnWidth{Id::PixelFormatColumnWidth};
     static constexpr PreferenceKey<luciole::ThumbnailPolicy> ThumbnailPolicy{Id::ThumbnailPolicy};
     static constexpr PreferenceKey<int> ThumbnailMaxFileMib{Id::ThumbnailMaxFileMib};
     static constexpr PreferenceKey<int> ThumbnailCacheMib{Id::ThumbnailCacheMib};
@@ -363,7 +452,8 @@ namespace luciole {
     std::variant<
         std::monostate, bool, int, double, SortField, Grouping, ViewMode, ViewDensity, FilenameTruncation, DateFormat,
         TimeFormat, DetailsColumnOrder, ToolbarOrder, ActivationMode, TypingMode, DropAction, ThumbnailPolicy,
-        ChooserStartFolder, ColorScheme, OperationsButton, std::string, KeybindConfig>
+        ChooserStartFolder, ColorScheme, OperationsButton, ArchiveFormat, ArchiveCompressionLevel, std::string,
+        KeybindConfig>
         m_value;
   };
 

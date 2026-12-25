@@ -40,19 +40,13 @@ namespace {
     );
   }
   std::vector<std::pair<std::string, luciole::SortField>> sortFields() {
-    return {
-        {i18n::tr("common.name"), luciole::SortField::Name},
-        {i18n::tr("common.type"), luciole::SortField::Type},
-        {i18n::tr("common.size"), luciole::SortField::Size},
-        {i18n::tr("common.modified"), luciole::SortField::Modified},
-        {i18n::tr("common.accessed"), luciole::SortField::Accessed},
-        {i18n::tr("common.created"), luciole::SortField::Created},
-        {i18n::tr("common.owner"), luciole::SortField::Owner},
-        {i18n::tr("common.group"), luciole::SortField::Group},
-        {i18n::tr("common.permissions"), luciole::SortField::Permissions},
-        {i18n::tr("common.location"), luciole::SortField::Location},
-        {i18n::tr("common.items"), luciole::SortField::Items}
-    };
+    std::vector<std::pair<std::string, luciole::SortField>> choices;
+    choices.reserve(1 + luciole::kDetailsColumnCount);
+    choices.emplace_back(i18n::tr("common.name"), luciole::SortField::Name);
+    for (const auto column : luciole::kDefaultDetailsColumnOrder) {
+      choices.emplace_back(i18n::tr(luciole::detailsColumnLabelKey(column)), luciole::detailsColumnSort(column));
+    }
+    return choices;
   }
   // Like Noctalia's settings rows: every row is at least one control tall, so toggle, slider, dropdown and stepper
   // rows share one height whatever their control measures; descriptions grow a row past it.
@@ -275,6 +269,7 @@ void SettingsDialog::addGeneralPage() {
   addBool(P::BrowseArchives, i18n::tr("settings.browse-archives.label"), i18n::tr("settings.browse-archives.hint"));
   card(i18n::tr("settings.card.tabs-windows"));
   addBool(P::SwitchToNewTab, i18n::tr("settings.switch-new-tab.label"), i18n::tr("settings.switch-new-tab.hint"));
+  addBool(P::TabsPerPane, i18n::tr("settings.tabs-per-pane.label"), i18n::tr("settings.tabs-per-pane.hint"));
   addBool(P::RestoreLastWindow, i18n::tr("settings.restore-tabs.label"), i18n::tr("settings.restore-tabs.hint"));
   addBool(P::SingleWindow, i18n::tr("settings.single-window.label"), i18n::tr("settings.single-window.hint"));
   card(i18n::tr("settings.card.deletion-drives"));
@@ -367,6 +362,11 @@ void SettingsDialog::addViewsPage() {
   addBool(P::ShowEmblems, i18n::tr("settings.emblems.label"), i18n::tr("settings.emblems.hint"));
   addBool(
       P::SelectionGutters, i18n::tr("settings.selection-gutters.label"), i18n::tr("settings.selection-gutters.hint")
+  );
+  addBool(P::ShowFileTooltips, i18n::tr("settings.file-tooltips.label"), i18n::tr("settings.file-tooltips.hint"));
+  addBool(
+      P::ThumbnailCheckerboard, i18n::tr("settings.thumbnail-checkerboard.label"),
+      i18n::tr("settings.thumbnail-checkerboard.hint")
   );
   card(i18n::tr("settings.card.dates-times"));
   addChoice(
@@ -469,6 +469,24 @@ void SettingsDialog::addListColumnsPage() {
   addBool(P::ShowPermissionsColumn, i18n::tr("common.permissions"));
   addBool(P::ShowLocationColumn, i18n::tr("common.location"));
   addBool(P::ShowItemsColumn, i18n::tr("common.items"));
+  addBool(P::ShowDimensionsColumn, i18n::tr("common.dimensions"));
+  addBool(P::ShowDurationColumn, i18n::tr("common.duration"));
+  addBool(P::ShowBitRateColumn, i18n::tr("common.bit-rate"));
+  addBool(P::ShowAudioCodecColumn, i18n::tr("common.audio-codec"));
+  addBool(P::ShowVideoCodecColumn, i18n::tr("common.video-codec"));
+  addBool(P::ShowDatePhotographedColumn, i18n::tr("common.date-photographed"));
+  addBool(P::ShowWidthColumn, i18n::tr("common.width"));
+  addBool(P::ShowHeightColumn, i18n::tr("common.height"));
+  addBool(P::ShowOrientationColumn, i18n::tr("common.orientation"));
+  addBool(P::ShowAlbumColumn, i18n::tr("common.album"));
+  addBool(P::ShowArtistColumn, i18n::tr("common.artist"));
+  addBool(P::ShowGenreColumn, i18n::tr("common.genre"));
+  addBool(P::ShowReleaseYearColumn, i18n::tr("common.release-year"));
+  addBool(P::ShowTrackColumn, i18n::tr("common.track"));
+  addBool(P::ShowAspectRatioColumn, i18n::tr("common.aspect-ratio"));
+  addBool(P::ShowColorSpaceColumn, i18n::tr("common.color-space"));
+  addBool(P::ShowFrameRateColumn, i18n::tr("common.frame-rate"));
+  addBool(P::ShowPixelFormatColumn, i18n::tr("common.pixel-format"));
   card(i18n::tr("settings.card.column-widths"));
   addNumber(P::NameColumnWidth, i18n::tr("settings.column-widths.name"), widths(160, 16384, true));
   addNumber(P::TypeColumnWidth, i18n::tr("common.type"), widths(64, 2048));
@@ -481,6 +499,24 @@ void SettingsDialog::addListColumnsPage() {
   addNumber(P::PermissionsColumnWidth, i18n::tr("common.permissions"), widths(64, 2048));
   addNumber(P::LocationColumnWidth, i18n::tr("common.location"), widths(64, 2048));
   addNumber(P::ItemsColumnWidth, i18n::tr("common.items"), widths(64, 2048));
+  addNumber(P::DimensionsColumnWidth, i18n::tr("common.dimensions"), widths(64, 2048));
+  addNumber(P::DurationColumnWidth, i18n::tr("common.duration"), widths(64, 2048));
+  addNumber(P::BitRateColumnWidth, i18n::tr("common.bit-rate"), widths(64, 2048));
+  addNumber(P::AudioCodecColumnWidth, i18n::tr("common.audio-codec"), widths(64, 2048));
+  addNumber(P::VideoCodecColumnWidth, i18n::tr("common.video-codec"), widths(64, 2048));
+  addNumber(P::DatePhotographedColumnWidth, i18n::tr("common.date-photographed"), widths(64, 2048));
+  addNumber(P::WidthColumnWidth, i18n::tr("common.width"), widths(64, 2048));
+  addNumber(P::HeightColumnWidth, i18n::tr("common.height"), widths(64, 2048));
+  addNumber(P::OrientationColumnWidth, i18n::tr("common.orientation"), widths(64, 2048));
+  addNumber(P::AlbumColumnWidth, i18n::tr("common.album"), widths(64, 2048));
+  addNumber(P::ArtistColumnWidth, i18n::tr("common.artist"), widths(64, 2048));
+  addNumber(P::GenreColumnWidth, i18n::tr("common.genre"), widths(64, 2048));
+  addNumber(P::ReleaseYearColumnWidth, i18n::tr("common.release-year"), widths(64, 2048));
+  addNumber(P::TrackColumnWidth, i18n::tr("common.track"), widths(64, 2048));
+  addNumber(P::AspectRatioColumnWidth, i18n::tr("common.aspect-ratio"), widths(64, 2048));
+  addNumber(P::ColorSpaceColumnWidth, i18n::tr("common.color-space"), widths(64, 2048));
+  addNumber(P::FrameRateColumnWidth, i18n::tr("common.frame-rate"), widths(64, 2048));
+  addNumber(P::PixelFormatColumnWidth, i18n::tr("common.pixel-format"), widths(64, 2048));
 }
 
 void SettingsDialog::addFilePickerPage() {

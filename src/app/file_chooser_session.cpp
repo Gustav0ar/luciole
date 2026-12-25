@@ -537,7 +537,7 @@ void FileChooserSession::save() {
     syncFilterFromName(true);
     completedName = rawName;
     if (const auto* active = activeFilter()) {
-      completedName = luciole::completeChooserSaveName(rawName, *active);
+      completedName = luciole::completeChooserSaveName(rawName, *active, m_compiledFilters);
     }
     if (completedName != rawName) {
       rawDirTarget = folder->child(rawName);

@@ -1,3 +1,4 @@
+#include "browser/action_registry.h"
 #include "browser/browser_controller.h"
 #include "browser/entry_details.h"
 #include "browser/location_presentation.h"
@@ -430,6 +431,81 @@ namespace {
     pump.ready(browser);
     TEST_CHECK(browser.model().snapshot().location == root.child("child") && browsed == std::vector{archive});
   }
+  void testSearchProximity() {
+    Fixture fixture;
+    const auto root = fixture.path / "child";
+    fs::create_directories(root / "a/deep/A-project");
+    fs::create_directories(root / "b/deep/B-project");
+    fs::create_directories(root / "a/deep/other/0-project");
+    std::ofstream(root / "Z-project") << "near";
+    Pump pump;
+    BrowserController browser({}, false);
+    browser.open(Location::fromPath(root.native()));
+    pump.ready(browser);
+    browser.setSearchQuery("proj");
+    pump.ready(browser);
+
+    // No direct child folder contains a match. A nearby file still precedes more distant folders.
+    const auto near = id(browser, "Z-project");
+    const auto a = id(browser, "A-project");
+    const auto b = id(browser, "B-project");
+    const auto far = id(browser, "0-project");
+    TEST_CHECK(browser.model().rows() == (std::vector{near, a, b, far}));
+    browser.model().setSort({.descending = true});
+    TEST_CHECK(browser.model().rows() == (std::vector{near, b, a, far}));
+    browser.setSearchQuery({});
+    TEST_CHECK(
+        browser.model().rows()
+        == (std::vector{id(browser, "b"), id(browser, "a"), id(browser, "Z-project"), id(browser, "inside")})
+    );
+  }
+
+  void testSearchOrderRestoration() {
+    Fixture fixture;
+    std::ofstream(fixture.path / "project.txt") << "near";
+    fs::create_directory(fixture.path / "child/project-folder");
+    Pump pump;
+    BrowserController browser({.field = luciole::SortField::Size, .grouping = luciole::Grouping::Type}, false);
+    const auto root = Location::fromPath(fixture.path.native());
+    browser.open(root);
+    pump.ready(browser);
+    browser.setSearchQuery("project");
+    pump.ready(browser);
+    auto& model = browser.model();
+    TEST_CHECK(model.select(id(browser, "project.txt")));
+    browser.setCaptureViewport([&] {
+      return luciole::BrowseViewport{.withinRow = -12, .first = id(browser, "project-folder")};
+    });
+    browser.open(root.child("other"));
+    pump.ready(browser);
+    browser.setCaptureViewport({});
+    TEST_CHECK(browser.back());
+    pump.until([&] { return !model.rows().empty(); });
+    TEST_CHECK(model.snapshot().status == DirectoryStatus::Loading && model.rows().size() == 1);
+
+    // Queue a size re-sort during the first batch without depending on the search publication timer.
+    browser.setSearchOrderHeld(true);
+    browser.setFolderSizeEnabled(true);
+    int updates = 0;
+    browser.setChangedCallback([&] { ++updates; });
+    browser.setSearchOrderHeld(false);
+    TEST_CHECK(updates == 1);
+    browser.setSearchOrderHeld(true);
+    TEST_CHECK(updates == 1);
+    browser.setChangedCallback({});
+    pump.ready(browser);
+    const auto file = id(browser, "project.txt");
+    const auto folder = id(browser, "project-folder");
+    TEST_CHECK(model.selectedIds() == std::vector{file});
+    TEST_CHECK(model.rows() == (std::vector{file, folder}));
+
+    // The last batch can land before the view consumes the restored scroll position.
+    browser.setSearchOrderHeld(false);
+    TEST_CHECK(model.rows() == (std::vector{folder, file}));
+    const auto restored = browser.takeRestoredViewport();
+    TEST_CHECK(restored && restored->first == folder && restored->withinRow == -12);
+  }
+
   void testRecursiveSearch() {
     Fixture fixture;
     Fixture outside;
@@ -1155,7 +1231,7 @@ namespace {
     fs::create_directory(fixture.path / "remote-ish");
     Pump pump;
     int probeCalls = 0;
-    BrowserController browser({}, false, true, [&](const std::string&) {
+    BrowserController browser({}, false, true, {}, [&](const std::string&) {
       ++probeCalls;
       return true;
     });
@@ -1327,7 +1403,50 @@ namespace {
     browser.setFolderSizeEnabled(false);
     TEST_CHECK(items(childId) == 10);
   }
+  void testTreeMediaFacts() {
+    Fixture fixture;
+    std::ofstream(fixture.path / "root.png") << "root";
+    std::ofstream(fixture.path / "child" / "child.png") << "child";
+    Pump pump;
+    BrowserController browser({}, false, true, [](const std::string&, const std::string&, const luciole::CancelToken&) {
+      return luciole::EntryMedia{.width = 1920U};
+    });
+    browser.setExpandableFolders(true);
+    browser.open(Location::fromPath(fixture.path.native()));
+    pump.ready(browser);
+    TEST_CHECK(browser.toggleFolder(id(browser, "child")));
+    pump.until([&] {
+      return std::ranges::any_of(browser.model().snapshot().entries, [](const auto& entry) {
+        return entry.name == "child.png";
+      });
+    });
+    const auto rootPhoto = id(browser, "root.png");
+    const auto childPhoto = id(browser, "child.png");
+    browser.model().requestDetails(rootPhoto, luciole::EntryDetails::Media);
+    browser.model().setSort({.field = luciole::SortField::Dimensions});
+    pump.until([&] {
+      const auto* root = browser.model().entry(rootPhoto);
+      const auto* child = browser.model().entry(childPhoto);
+      return root
+          && child
+          && (root->queriedDetails & luciole::EntryDetails::Media) != 0
+          && (child->queriedDetails & luciole::EntryDetails::Media) != 0;
+    });
+    TEST_CHECK(browser.model().entry(rootPhoto)->media->width.value() == 1920U);
+    TEST_CHECK(browser.model().entry(childPhoto)->media->width.value() == 1920U);
+  }
 
+  void testSortActionMapping() {
+    TEST_CHECK(
+        luciole::sortActionField(luciole::sortFieldAction(luciole::SortField::Name)) == luciole::SortField::Name
+    );
+    for (const auto field : luciole::kColumnSortFields) {
+      const auto action = luciole::sortFieldAction(field);
+      TEST_CHECK(luciole::sortActionField(action) == field);
+      const auto& definition = luciole::ActionRegistry::definition(action);
+      TEST_CHECK(definition.action == action && !definition.labelKey.empty() && !definition.glyph.empty());
+    }
+  }
 } // namespace
 
 int main() {
@@ -1340,9 +1459,12 @@ int main() {
     testFailureAndLiveUpdates();
     testTypedFilePaths();
     testArchiveLaunch();
+    testSearchProximity();
+    testSearchOrderRestoration();
     testRecursiveSearch();
     testBackupPolicyAndSearch();
     testSearchLifetimeAndPartialFailure();
+    testSortActionMapping();
     testFolderSizes();
     testFolderSizeNetworkRefusal();
     testFolderSizeSort();
@@ -1350,6 +1472,7 @@ int main() {
     testLocationPresentation();
     testHistoryState();
     testDemandMetadataAndBulkFallback();
+    testTreeMediaFacts();
     testCurrentFolderFilter();
     testDebouncedSearch();
     testSearchCompositionAndTimeoutLifetime();

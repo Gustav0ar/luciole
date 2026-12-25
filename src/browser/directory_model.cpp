@@ -22,7 +22,14 @@ namespace {
     return field == luciole::SortField::Type
         || field == luciole::SortField::Owner
         || field == luciole::SortField::Group
-        || field == luciole::SortField::Location;
+        || field == luciole::SortField::Location
+        || field == luciole::SortField::AudioCodec
+        || field == luciole::SortField::VideoCodec
+        || field == luciole::SortField::Album
+        || field == luciole::SortField::Artist
+        || field == luciole::SortField::Genre
+        || field == luciole::SortField::ColorSpace
+        || field == luciole::SortField::PixelFormat;
   }
 
   std::string textSortKey(const std::string& text) {
@@ -36,6 +43,10 @@ bool luciole::DirectoryModel::applySnapshot(
 ) {
   if (snapshot.generation < m_snapshot.generation) {
     return false;
+  }
+  if (snapshot.searchDepthStarts.empty() || snapshot.location != m_snapshot.location) {
+    m_searchOrderHeld = false;
+    m_searchSortPending = false;
   }
   if (snapshot.location != m_snapshot.location) {
     m_selection = {};
@@ -95,6 +106,7 @@ bool luciole::DirectoryModel::applySnapshot(
     auto& presentation = presentations[i];
     // An ID keeps its keys while its display name is unchanged.
     const auto previous = reuse ? m_sourceSlots[sourceSlot(m_sourceSlots, m_snapshot.entries, brief.id)] : kNoRow;
+    presentation.firstSeen = previous == kNoRow ? snapshot.generation : m_presentations[previous].firstSeen;
     if (previous != kNoRow && m_snapshot.entries.brief(previous).displayName == brief.displayName) {
       const auto& kept = m_presentations[previous];
       presentation.sortKey = appendKey(this->keyText(kept.sortKey));
@@ -178,8 +190,18 @@ void luciole::DirectoryModel::setSort(SortOptions options) {
     return;
   }
   m_sort = options;
+  rebuildProjection(ProjectionChange::Reorder);
+  notify();
+}
+
+bool luciole::DirectoryModel::setSearchOrderHeld(bool held) {
+  m_searchOrderHeld = held && !m_snapshot.searchDepthStarts.empty();
+  if (m_searchOrderHeld || !m_searchSortPending) {
+    return false;
+  }
   rebuildProjection();
   notify();
+  return true;
 }
 
 void luciole::DirectoryModel::setFilter(FilterOptions options) {
@@ -188,7 +210,7 @@ void luciole::DirectoryModel::setFilter(FilterOptions options) {
   }
   m_filterKey = foldedDisplayText(options.text);
   m_filter = std::move(options);
-  rebuildProjection(false);
+  rebuildProjection(ProjectionChange::Filter);
   notify();
 }
 
@@ -286,6 +308,10 @@ void luciole::DirectoryModel::requestDetails(EntryId id, std::uint8_t details) c
   const std::array ids{id};
   (void)metadataPending(ids, details);
 }
+bool luciole::DirectoryModel::insertedAfter(EntryId id, std::uint64_t generation) const {
+  const auto source = sourceOf(id);
+  return source && m_presentations[*source].firstSeen > generation;
+}
 std::string_view luciole::DirectoryModel::typeLabel(EntryId id) const {
   const auto source = sourceOf(id);
   if (!source) {
@@ -342,6 +368,9 @@ bool luciole::DirectoryModel::less(
     if (first.label != second.label) {
       return first.label < second.label;
     }
+  }
+  if (leftItem.searchDepth != rightItem.searchDepth) {
+    return leftItem.searchDepth < rightItem.searchDepth;
   }
   if (m_sort.hiddenLast && leftItem.hidden != rightItem.hidden) {
     return !leftItem.hidden;
@@ -423,6 +452,20 @@ void luciole::DirectoryModel::prepareSortKeys() {
       value = &*entry->details.owner;
     } else if (m_sort.field == SortField::Group && entry->details.group) {
       value = &*entry->details.group;
+    } else if (m_sort.field == SortField::AudioCodec && entry->media && entry->media->audioCodec) {
+      value = &*entry->media->audioCodec;
+    } else if (m_sort.field == SortField::VideoCodec && entry->media && entry->media->videoCodec) {
+      value = &*entry->media->videoCodec;
+    } else if (m_sort.field == SortField::Album && entry->media && entry->media->album) {
+      value = &*entry->media->album;
+    } else if (m_sort.field == SortField::Artist && entry->media && entry->media->artist) {
+      value = &*entry->media->artist;
+    } else if (m_sort.field == SortField::Genre && entry->media && entry->media->genre) {
+      value = &*entry->media->genre;
+    } else if (m_sort.field == SortField::ColorSpace && entry->media && entry->media->colorSpace) {
+      value = &*entry->media->colorSpace;
+    } else if (m_sort.field == SortField::PixelFormat && entry->media && entry->media->pixelFormat) {
+      value = &*entry->media->pixelFormat;
     }
     if (value) {
       auto [key, inserted] = m_alternateSortKeys.try_emplace(*value);
@@ -437,7 +480,7 @@ void luciole::DirectoryModel::prepareSortKeys() {
 
 void luciole::DirectoryModel::setEntryFilter(EntryFilter filter) {
   m_entryFilter = std::move(filter);
-  rebuildProjection();
+  rebuildProjection(ProjectionChange::Reorder);
   notify();
 }
 
@@ -454,9 +497,10 @@ void luciole::DirectoryModel::setSingleSelection(bool single) {
   notify();
 }
 
-void luciole::DirectoryModel::rebuildProjection(bool resort) {
+void luciole::DirectoryModel::rebuildProjection(ProjectionChange change) {
   // A wider filter can admit entries absent from the cached order.
-  resort = resort
+  const bool resort = change != ProjectionChange::Filter
+      || m_searchSortPending
       || m_entryFilter
       || (m_filter.showHidden && !m_sortedFilter.showHidden)
       || (m_filter.showBackups && !m_sortedFilter.showBackups)
@@ -467,6 +511,24 @@ void luciole::DirectoryModel::rebuildProjection(bool resort) {
         && (m_filterKey.empty() || filterText(source).contains(m_filterKey))
         && (!m_entryFilter || m_entryFilter(entry, m_snapshot.entries.known(source)));
   };
+  // A search only appends immutable batches until the next query clears the snapshot.
+  if (change == ProjectionChange::Refresh && m_searchOrderHeld && !m_rows.empty()) {
+    const auto first = m_rowBySource.size();
+    m_rowBySource.resize(m_snapshot.entries.size(), kNoRow);
+    for (auto source = first; source < m_snapshot.entries.size(); ++source) {
+      const auto entry = m_snapshot.entries.brief(source);
+      if (matches(source, entry)) {
+        m_rowBySource[source] = static_cast<std::uint32_t>(m_rows.size());
+        m_rows.push_back(entry.id);
+      }
+    }
+    m_searchSortPending = true;
+    prepareGroups();
+    projectGroups();
+    reconcileSelection();
+    return;
+  }
+  m_searchSortPending = false;
   m_rows.clear();
   m_rowBySource.assign(m_snapshot.entries.size(), kNoRow);
   if (resort) {
@@ -477,14 +539,19 @@ void luciole::DirectoryModel::rebuildProjection(bool resort) {
     const bool numeric = m_sort.field != SortField::Name && !needsTextSortKey(m_sort.field);
     std::vector<SortItem> items;
     items.reserve(m_snapshot.entries.size());
+    std::uint16_t depth = 0;
+    const auto& starts = m_snapshot.searchDepthStarts;
     for (std::size_t source = 0; source < m_snapshot.entries.size(); ++source) {
+      while (depth + 1U < starts.size() && starts[depth + 1U] <= source) {
+        ++depth;
+      }
       const auto entry = m_snapshot.entries.brief(source);
       if (!matches(source, entry)) {
         continue;
       }
       items.push_back(
           {entry.id, static_cast<std::uint32_t>(source), entry.type == FileType::Directory || entry.linksToDirectory,
-           entry.hidden, &m_presentations[source],
+           entry.hidden, depth, &m_presentations[source],
            numeric ? sortNumber(entry.id, m_snapshot.entries.known(source)) : std::nullopt}
       );
     }
@@ -577,7 +644,7 @@ void luciole::DirectoryModel::setGroupingEnabled(bool enabled) {
     return;
   }
   m_groupingEnabled = enabled;
-  rebuildProjection();
+  rebuildProjection(ProjectionChange::Reorder);
   notify();
 }
 

@@ -162,8 +162,12 @@ std::string luciole::applyChooserFilterExtension(
   return std::format("{}{}", name.substr(0, name.size() - strip), ext);
 }
 
-std::string luciole::completeChooserSaveName(std::string_view name, const FileFilter& active) {
-  if (name.empty() || name == "." || name == ".." || (!name.ends_with('.') && trailingExtensionLength(name, {}) > 0)) {
+std::string
+luciole::completeChooserSaveName(std::string_view name, const FileFilter& active, std::span<const FileFilter> filters) {
+  if (name.empty()
+      || name == "."
+      || name == ".."
+      || (!name.ends_with('.') && trailingExtensionLength(name, filters) > 0)) {
     return std::string(name);
   }
   const std::string ext = active.primaryExtension();

@@ -6,7 +6,9 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <format>
+#include <limits>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -41,27 +43,92 @@ namespace {
     const auto found = object.find(key);
     return found != object.end() && found->is_string() ? literal(found->get_ref<const std::string&>()) : std::string{};
   }
-  std::optional<double> number(const Json& object, const char* key) {
-    if (!object.is_object()) {
-      return {};
-    }
+  const Json* member(const Json& object, const char* key) {
     const auto found = object.find(key);
-    if (found == object.end()) {
+    return found == object.end() ? nullptr : &*found;
+  }
+  std::optional<std::uint64_t> unsignedText(std::string_view raw, std::uint64_t maximum) {
+    if (raw.size() > 20) {
       return {};
     }
-    double result = 0;
-    if (found->is_number()) {
-      result = found->get<double>();
-    } else if (found->is_string()) {
-      const auto& value = found->get_ref<const std::string&>();
-      const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result);
-      if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()) {
+    std::uint64_t parsed = 0;
+    const auto [end, error] = std::from_chars(raw.data(), raw.data() + raw.size(), parsed);
+    if (error != std::errc{} || end != raw.data() + raw.size() || parsed > maximum) {
+      return {};
+    }
+    return parsed;
+  }
+  std::optional<std::uint64_t> probeNumber(const Json& value, std::uint64_t maximum) {
+    if (value.is_number_unsigned()) {
+      const auto parsed = value.get<std::uint64_t>();
+      return parsed <= maximum ? std::optional(parsed) : std::nullopt;
+    }
+    return value.is_string() ? unsignedText(value.get_ref<const std::string&>(), maximum) : std::nullopt;
+  }
+  std::optional<double> probeSeconds(const Json& value) {
+    if (value.is_number()) {
+      const double seconds = value.get<double>();
+      return seconds > 0 && seconds < 10'000'000.0 ? std::optional(seconds) : std::nullopt;
+    }
+    if (!value.is_string()) {
+      return {};
+    }
+    const auto& raw = value.get_ref<const std::string&>();
+    if (raw.empty() || raw.size() > 24) {
+      return {};
+    }
+    double seconds = 0;
+    const auto [end, error] = std::from_chars(raw.data(), raw.data() + raw.size(), seconds);
+    if (error != std::errc{}
+        || end != raw.data() + raw.size()
+        || !std::isfinite(seconds)
+        || seconds <= 0
+        || seconds >= 10'000'000.0) {
+      return {};
+    }
+    return seconds;
+  }
+  // "25/1" for rates and "16:9" for ratios; scaled by one thousand, rounded, capped at one million per second.
+  std::optional<std::uint64_t> probeRatioMilli(const nlohmann::json& value) {
+    if (!value.is_string()) {
+      return {};
+    }
+    const auto& text = value.get_ref<const std::string&>();
+    if (text.empty() || text.size() > 24) {
+      return {};
+    }
+    const auto separator = text.find_first_of("/:");
+    std::uint64_t numerator = 0, denominator = 1;
+    const auto* limit = text.data() + std::min(separator, text.size());
+    const auto [numberEnd, numberError] = std::from_chars(text.data(), limit, numerator);
+    if (numberError != std::errc{} || numberEnd != limit || numerator == 0) {
+      return {};
+    }
+    if (separator != std::string_view::npos) {
+      const auto [denominatorEnd, denominatorError] =
+          std::from_chars(text.data() + separator + 1, text.data() + text.size(), denominator);
+      if (denominatorError != std::errc{} || denominatorEnd != text.data() + text.size() || denominator == 0) {
         return {};
       }
-    } else {
+    }
+    if (numerator > (std::numeric_limits<std::uint64_t>::max() - denominator / 2U) / 1000U) {
       return {};
     }
-    return std::isfinite(result) && result >= 0 && result <= 1.0e12 ? std::optional(result) : std::nullopt;
+    const auto milli = (numerator * 1000U + denominator / 2U) / denominator;
+    if (milli > 1'000'000'000U) {
+      return {};
+    }
+    return milli;
+  }
+  std::optional<std::string> tagText(const Json& value) {
+    auto tag = literal(value.get_ref<const std::string&>());
+    if (tag.empty()) {
+      return std::nullopt;
+    }
+    return tag;
+  }
+  luciole::InternedText internedText(const std::string& value) {
+    return value.empty() ? luciole::InternedText() : luciole::InternedText(value);
   }
   void add(MetadataFields& fields, std::string label, std::string_view value, bool preview = true) {
     if (!value.empty() && value != "N/A" && fields.size() < 24) {
@@ -82,134 +149,237 @@ namespace {
     }
     return i18n::tr("properties.media.kbit-value", "value", std::format("{:.1f}", bits / 1000));
   }
-  void video(MetadataFields& fields, const Json& stream) {
-    add(fields, i18n::tr("properties.media.video-codec"), text(stream, "codec_name"));
-    const auto width = number(stream, "width"), height = number(stream, "height");
-    if (width && height && *width > 0 && *height > 0) {
-      add(fields, i18n::tr("properties.media.frame-size"), std::format("{:.0f} × {:.0f} px", *width, *height));
-    }
-    const auto rate = text(stream, "avg_frame_rate");
-    const auto slash = rate.find('/');
-    if (slash != std::string::npos) {
-      const auto numerator = number(Json{{"rate", rate.substr(0, slash)}}, "rate");
-      const auto denominator = number(Json{{"rate", rate.substr(slash + 1)}}, "rate");
-      if (numerator && denominator && *numerator > 0 && *denominator > 0) {
-        const double framesPerSecond = *numerator / *denominator;
-        if (std::isfinite(framesPerSecond) && framesPerSecond <= 1'000'000) {
-          add(fields, i18n::tr("properties.media.frame-rate"),
-              i18n::tr("properties.media.fps-value", "value", std::format("{:.3f}", framesPerSecond)));
-        }
+} // namespace
+
+// One bounded ffprobe walk feeding both consumers: the columns' structured EntryMedia and the preview panel's rows.
+// Stream selection, value bounds and normalization live here so the two adapters cannot drift.
+luciole::MediaProbe luciole::parseMediaProbe(std::string_view data) {
+  MediaProbe probe;
+  if (data.empty() || data.size() > 65536) {
+    return {};
+  }
+  const auto root = Json::parse(data, nullptr, false);
+  if (!root.is_object() || root.size() > 8) {
+    return {};
+  }
+  const auto format = root.find("format");
+  if (format != root.end() && format->is_object() && format->size() <= 16) {
+    probe.container = text(*format, "format_long_name");
+    if (const auto* node = member(*format, "duration")) {
+      if (const auto seconds = probeSeconds(*node)) {
+        probe.facts.durationMicros = static_cast<std::uint64_t>(*seconds * 1'000'000.0);
       }
     }
-    add(fields, i18n::tr("properties.media.pixel-format"), text(stream, "pix_fmt"), false);
-    const auto space = text(stream, "color_space");
-    if (space != "unknown" && space != "unspecified") {
-      add(fields, i18n::tr("properties.media.color-space"), space, false);
+    if (const auto* node = member(*format, "bit_rate")) {
+      probe.facts.bitsPerSecond = probeNumber(*node, 10'000'000'000U);
     }
-    if (const auto frames = number(stream, "nb_frames"); frames && *frames > 0) {
-      add(fields, i18n::tr("properties.media.frames"), std::format("{:.0f}", *frames), false);
-    }
-    const auto side = stream.find("side_data_list");
-    if (side != stream.end() && side->is_array()) {
-      for (const auto& item : *side) {
-        // Rotation can be negative; unlike duration it is a signed display hint.
-        const auto angle = item.find("rotation");
-        if (angle != item.end() && angle->is_number()) {
-          const auto rotation = angle->get<double>();
-          if (std::isfinite(rotation) && std::abs(rotation) <= 3600 && rotation != 0) {
-            add(fields, i18n::tr("properties.media.rotation"), std::format("{:.0f}°", rotation));
-            break;
+    if (const auto* tags = member(*format, "tags"); tags && tags->is_object() && tags->size() <= 16) {
+      for (const auto& [name, value] : tags->items()) {
+        const luciole::GString lower(g_ascii_strdown(name.c_str(), -1));
+        const std::string_view key(lower.get());
+        if (key == "title" && value.is_string()) {
+          probe.title = literal(value.get_ref<const std::string&>());
+        } else if (key == "artist" && value.is_string()) {
+          probe.facts.artist = tagText(value);
+        } else if (key == "album" && value.is_string()) {
+          probe.facts.album = tagText(value);
+        } else if (key == "genre" && value.is_string()) {
+          probe.facts.genre = tagText(value);
+        } else if (key == "track") {
+          if (value.is_string()) {
+            const std::string_view raw = value.get_ref<const std::string&>();
+            probe.trackText = literal(raw);
+            // Track tags may include the total, as in "3/12".
+            const auto slash = raw.find('/');
+            if (slash == std::string_view::npos || unsignedText(raw.substr(slash + 1), 100'000U)) {
+              probe.facts.track = unsignedText(raw.substr(0, slash), 100'000U);
+            }
+          } else {
+            probe.facts.track = probeNumber(value, 100'000U);
+          }
+        } else if (key == "date" && value.is_string()) {
+          const auto& raw = value.get_ref<const std::string&>();
+          probe.date = literal(raw);
+          if (raw.size() >= 4) {
+            std::uint64_t year = 0;
+            const auto [end, error] = std::from_chars(raw.data(), raw.data() + 4, year);
+            if (error == std::errc{} && year >= 1000 && year <= 3000) {
+              probe.facts.releaseYear = year;
+            }
           }
         }
       }
     }
   }
-  void audio(MetadataFields& fields, const Json& stream) {
-    add(fields, i18n::tr("properties.media.audio-codec"), text(stream, "codec_name"));
-    if (const auto rate = number(stream, "sample_rate"); rate && *rate > 0) {
-      add(fields, i18n::tr("properties.media.sample-rate"), std::format("{:.0f} Hz", *rate));
-    }
-    auto channels = text(stream, "channel_layout");
-    if (channels.empty()) {
-      if (const auto count = number(stream, "channels"); count && *count > 0) {
-        channels = std::format("{:.0f}", *count);
-      }
-    }
-    add(fields, i18n::tr("properties.media.channels"), channels);
-    if (const auto bits = number(stream, "bits_per_sample"); bits && *bits > 0) {
-      add(fields, i18n::tr("properties.media.audio-depth"),
-          i18n::tr("properties.media.bit-depth-value", "value", std::format("{:.0f}", *bits)), false);
-    }
-    if (const auto bits = number(stream, "bit_rate"); bits && *bits > 0) {
-      add(fields, i18n::tr("properties.media.audio-bitrate"), bitrate(*bits), false);
-    }
-  }
-} // namespace
 
-luciole::MetadataFields luciole::parseMediaMetadata(std::string_view data) {
-  if (data.empty() || data.size() > 65536) {
-    return {};
-  }
-  const auto root = Json::parse(data, nullptr, false);
-  if (!root.is_object()) {
-    return {};
-  }
-  MetadataFields fields;
-  const auto format = root.find("format");
-  std::optional<double> length;
-  if (format != root.end() && format->is_object()) {
-    add(fields, i18n::tr("properties.media.container"), text(*format, "format_long_name"));
-    length = number(*format, "duration");
-    if (length) {
-      add(fields, i18n::tr("properties.media.duration"), duration(*length));
-    }
-    if (const auto bits = number(*format, "bit_rate"); bits && *bits > 0) {
-      add(fields, i18n::tr("properties.media.bitrate"), bitrate(*bits), false);
-    }
+  const auto streams = root.find("streams");
+  if (streams == root.end() || !streams->is_array() || streams->size() > 32) {
+    return probe;
   }
   bool seenVideo = false, seenAudio = false;
-  const auto streams = root.find("streams");
-  if (streams != root.end() && streams->is_array() && streams->size() <= 32) {
-    for (const auto& stream : *streams) {
-      if (!stream.is_object()) {
-        continue;
+  for (const auto& stream : *streams) {
+    if (!stream.is_object() || stream.size() > 24) {
+      continue;
+    }
+    bool cover = false;
+    if (const auto* disposition = member(stream, "disposition"); disposition && disposition->is_object()) {
+      if (const auto* pic = member(*disposition, "attached_pic")) {
+        cover = probeNumber(*pic, 1'000'000U).value_or(0) != 0;
       }
-      const auto disposition = stream.find("disposition");
-      const bool cover = disposition != stream.end() && number(*disposition, "attached_pic").value_or(0) != 0;
-      const auto kind = text(stream, "codec_type");
-      if (kind == "video" && !cover && !std::exchange(seenVideo, true)) {
-        video(fields, stream);
+    }
+    const auto kind = text(stream, "codec_type");
+    const bool isVideo = kind == "video" && !cover;
+    const bool isAudio = kind == "audio";
+    const bool selectedVideo = isVideo && !std::exchange(seenVideo, true);
+    const bool selectedAudio = isAudio && !std::exchange(seenAudio, true);
+    if (selectedVideo) {
+      if (const auto codec = text(stream, "codec_name"); !codec.empty()) {
+        probe.facts.videoCodec = internedText(codec);
       }
-      if (kind == "audio" && !std::exchange(seenAudio, true)) {
-        audio(fields, stream);
+      const auto* width = member(stream, "width");
+      const auto* height = member(stream, "height");
+      const auto parseWidth = width ? probeNumber(*width, 1'000'000U) : std::nullopt;
+      const auto parsedHeight = height ? probeNumber(*height, 1'000'000U) : std::nullopt;
+      if (parseWidth && *parseWidth > 0 && parsedHeight && *parsedHeight > 0) {
+        probe.facts.width = static_cast<std::uint32_t>(*parseWidth);
+        probe.facts.height = static_cast<std::uint32_t>(*parsedHeight);
       }
-      if (!length && (kind == "audio" || (kind == "video" && !cover))) {
-        length = number(stream, "duration");
-        if (length) {
-          add(fields, i18n::tr("properties.media.duration"), duration(*length));
+      if (const auto* rate = member(stream, "avg_frame_rate")) {
+        probe.facts.frameRateMilli = probeRatioMilli(*rate);
+      }
+      if (const auto* ratio = member(stream, "display_aspect_ratio")) {
+        probe.facts.aspectRatioPerMille = probeRatioMilli(*ratio);
+        if (probe.facts.aspectRatioPerMille) {
+          probe.facts.aspectRatio = ratio->get_ref<const std::string&>();
+        }
+      }
+      if (const auto pixel = text(stream, "pix_fmt"); !pixel.empty()) {
+        probe.facts.pixelFormat = internedText(pixel);
+      }
+      if (const auto space = text(stream, "color_space");
+          !space.empty() && space != "unknown" && space != "unspecified") {
+        probe.facts.colorSpace = internedText(space);
+      }
+      if (const auto* frames = member(stream, "nb_frames")) {
+        probe.frames = probeNumber(*frames, 1'000'000'000U);
+      }
+      if (const auto* side = member(stream, "side_data_list"); side && side->is_array()) {
+        for (const auto& item : *side) {
+          if (const auto* angle = member(item, "rotation"); angle && angle->is_number()) {
+            const auto degrees = angle->get<double>();
+            if (std::isfinite(degrees) && std::abs(degrees) <= 3600 && degrees != 0) {
+              probe.rotationDegrees = degrees;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (selectedAudio) {
+      if (const auto codec = text(stream, "codec_name"); !codec.empty()) {
+        probe.facts.audioCodec = internedText(codec);
+      }
+      if (const auto* rate = member(stream, "sample_rate")) {
+        probe.audioSampleRate = probeNumber(*rate, 10'000'000U);
+      }
+      probe.audioChannelLayout = text(stream, "channel_layout");
+      if (const auto* count = member(stream, "channels")) {
+        probe.audioChannelCount = probeNumber(*count, 1'000U);
+      }
+      if (const auto* bits = member(stream, "bits_per_sample")) {
+        probe.audioBitsPerSample = probeNumber(*bits, 1'000U);
+      }
+      if (const auto* bits = member(stream, "bit_rate")) {
+        probe.audioBitsPerSecond = probeNumber(*bits, 10'000'000'000U);
+      }
+    }
+    if (!probe.facts.durationMicros && (isVideo || isAudio)) {
+      if (const auto* node = member(stream, "duration")) {
+        if (const auto seconds = probeSeconds(*node)) {
+          probe.facts.durationMicros = static_cast<std::uint64_t>(*seconds * 1'000'000.0);
         }
       }
     }
   }
-  if (format != root.end()) {
-    const auto tags = format->find("tags");
-    if (tags != format->end() && tags->is_object()) {
-      for (const auto& [name, value] : tags->items()) {
-        const luciole::GString lower(g_ascii_strdown(name.c_str(), -1));
-        const std::string_view key(lower.get());
-        const char* labelKey = key == "title" ? "properties.media.title"
-            : key == "artist"                 ? "properties.media.artist"
-            : key == "album"                  ? "properties.media.album"
-            : key == "track"                  ? "properties.media.track"
-            : key == "date"                   ? "properties.media.date"
-                                              : nullptr;
-        if (labelKey && value.is_string()) {
-          add(fields, i18n::tr(labelKey), value.get_ref<const std::string&>(), false);
-        }
-      }
-    }
+  return probe;
+}
+
+// Formats the preview panel's rows from one extraction; freshly parsed and cached probes share it.
+luciole::MetadataFields luciole::mediaProbeFields(const MediaProbe& probe) {
+  MetadataFields fields;
+  if (!probe.container.empty()) {
+    add(fields, i18n::tr("properties.media.container"), probe.container);
+  }
+  if (probe.facts.durationMicros) {
+    add(fields, i18n::tr("properties.media.duration"), duration(*probe.facts.durationMicros / 1'000'000.0));
+  }
+  if (probe.facts.bitsPerSecond && *probe.facts.bitsPerSecond > 0) {
+    add(fields, i18n::tr("properties.media.bitrate"), bitrate(static_cast<double>(*probe.facts.bitsPerSecond)), false);
+  }
+  if (probe.facts.videoCodec) {
+    add(fields, i18n::tr("properties.media.video-codec"), *probe.facts.videoCodec);
+  }
+  if (probe.facts.width && probe.facts.height) {
+    add(fields, i18n::tr("properties.media.frame-size"),
+        std::format("{} × {} px", *probe.facts.width, *probe.facts.height));
+  }
+  if (probe.facts.frameRateMilli) {
+    add(fields, i18n::tr("properties.media.frame-rate"),
+        i18n::tr("properties.media.fps-value", "value", std::format("{:.3f}", *probe.facts.frameRateMilli / 1000.0)));
+  }
+  if (probe.facts.pixelFormat) {
+    add(fields, i18n::tr("properties.media.pixel-format"), *probe.facts.pixelFormat, false);
+  }
+  if (probe.facts.colorSpace) {
+    add(fields, i18n::tr("properties.media.color-space"), *probe.facts.colorSpace, false);
+  }
+  if (probe.frames && *probe.frames > 0) {
+    add(fields, i18n::tr("properties.media.frames"), std::format("{:.0f}", static_cast<double>(*probe.frames)), false);
+  }
+  if (probe.rotationDegrees) {
+    add(fields, i18n::tr("properties.media.rotation"), std::format("{:.0f}°", *probe.rotationDegrees));
+  }
+  if (probe.facts.audioCodec) {
+    add(fields, i18n::tr("properties.media.audio-codec"), *probe.facts.audioCodec);
+  }
+  if (probe.audioSampleRate && *probe.audioSampleRate > 0) {
+    add(fields, i18n::tr("properties.media.sample-rate"),
+        std::format("{:.0f} Hz", static_cast<double>(*probe.audioSampleRate)));
+  }
+  if (!probe.audioChannelLayout.empty()) {
+    add(fields, i18n::tr("properties.media.channels"), probe.audioChannelLayout);
+  } else if (probe.audioChannelCount && *probe.audioChannelCount > 0) {
+    add(fields, i18n::tr("properties.media.channels"),
+        std::format("{:.0f}", static_cast<double>(*probe.audioChannelCount)));
+  }
+  if (probe.audioBitsPerSample && *probe.audioBitsPerSample > 0) {
+    add(fields, i18n::tr("properties.media.audio-depth"),
+        i18n::tr("properties.media.bit-depth-value", "value", std::to_string(*probe.audioBitsPerSample)), false);
+  }
+  if (probe.audioBitsPerSecond && *probe.audioBitsPerSecond > 0) {
+    add(fields, i18n::tr("properties.media.audio-bitrate"), bitrate(static_cast<double>(*probe.audioBitsPerSecond)),
+        false);
+  }
+  if (probe.facts.album) {
+    add(fields, i18n::tr("properties.media.album"), *probe.facts.album, false);
+  }
+  if (probe.facts.artist) {
+    add(fields, i18n::tr("properties.media.artist"), *probe.facts.artist, false);
+  }
+  if (!probe.date.empty()) {
+    add(fields, i18n::tr("properties.media.date"), probe.date, false);
+  }
+  if (!probe.title.empty()) {
+    add(fields, i18n::tr("properties.media.title"), probe.title, false);
+  }
+  if (!probe.trackText.empty()) {
+    add(fields, i18n::tr("properties.media.track"), probe.trackText, false);
   }
   return fields;
+}
+
+luciole::MetadataFields luciole::parseMediaMetadata(std::string_view data) {
+  return mediaProbeFields(parseMediaProbe(data));
 }
 
 luciole::MetadataFields luciole::parsePdfMetadata(std::string_view data) {

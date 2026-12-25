@@ -4,6 +4,8 @@
       "title": "O Luciole "
     },
     "info": {
+      "build": "{type} build · {compiler}",
+      "build-revision": "{type} build · {compiler}",
       "tagline": "Lekki menedżer plików natywny dla Waylanda",
       "version": "Wersja {version}"
     },
@@ -18,8 +20,8 @@
     "app": {
       "about": "O Luciole ",
       "chooser-mode": "Niedostępne podczas wybierania plików.",
-      "disk-usage": "Użucie dysku",
-      "disk-usage-remote": "Użycie dysku działa dla lokalnych folderów",
+      "disk-usage": "Wykorzystanie dysku",
+      "disk-usage-remote": "Wykorzystanie dysku działa dla lokalnych folderów",
       "file-operations": "Operacje na plikach",
       "keyboard-shortcuts": "Skróty klawiaturowe",
       "settings": "Ustawienia..."
@@ -108,6 +110,7 @@
       "reset-column-visibility": "Resetuj widoczność kolumn",
       "reset-column-width": "Resetuj szerokość kolumny",
       "reset-column-widths": "Resetuj szerokość wszystkich kolumn",
+      "search-field": "Pole wyszukiwania",
       "separator-missing": "Ten separator nie jest już dostępny.",
       "show-all-columns": "Pokaż wszystkie kolumny",
       "sibling-folders": "Foldery powiązane",
@@ -188,12 +191,15 @@
     "run": {
       "needs-program": "Wybierz jeden program i poczekaj, aż zakończą się operacje na plikach.",
       "not-executable": "Najpierw zezwól na uruchamianie pliku we właściwościach.",
+      "not-native": "Uruchomienie wymaga lokalnego programu spoza Kosza.",
       "program": "Uruchom",
       "terminal": "Uruchom w terminalu",
       "terminal-unsupported": "Uruchomienie w Terminalu wymaga xdg-terminal-exec oraz programu lub skryptu."
     },
     "scripts": {
-      "label": "Skrypty"
+      "label": "Skrypty",
+      "native-files-only": "Skrypty obsługują obecnie tylko lokalne pliki spoza Kosza.",
+      "native-folder-only": "Skrypty wymagają lokalnego folderu spoza Kosza."
     },
     "selection": {
       "all": "Zaznacz wszystko",
@@ -403,6 +409,7 @@
     },
     "link": {
       "cyclic": "Archiwum posiada cykliczny łańcuch odnośników.",
+      "escapes-folder": "Dowiązanie w archiwum wychodzi poza folder docelowy wypakowania.",
       "escapes-via-link": "Link do archiwum prowadzi do innego linku.",
       "too-deep": "Link do archiwum prowadzi zbyt głęboko."
     },
@@ -477,6 +484,7 @@
       "command-required": "Aby otworzyć zaszyfrowane archiwa 7z i RAR, konieczne jest zainstalowanie programu 7-Zip (polecenie 7zz lub 7z).",
       "encrypted-links-unsupported": "Metadane zaszyfrowanych linków 7z nie są jeszcze obsługiwane.",
       "extract-limit": "Polecenie 7-Zip nie mogło rozpakować tego archiwum w ramach określonych limitów.",
+      "header-invalid": "Nagłówek archiwum 7z jest uszkodzony lub niekompletny.",
       "header-unlock-failed": "Nie udało się odblokować nagłówka pliku 7z.",
       "listing-invalid": "Polecenie 7-Zip zwróciło nieprawidłowy wykaz.",
       "members-unlock-failed": "Nie udało się odblokować wybranych elementów pliku 7z.",
@@ -836,6 +844,13 @@
     "details": {
       "title": "Szczegóły operacji"
     },
+    "duration": {
+      "days-hours": "{days}d {hours}h",
+      "hours-minutes": "{hours}h {minutes}m",
+      "minutes-seconds": "{minutes}m {seconds}s",
+      "seconds": "{seconds}s",
+      "under-second": "<1s"
+    },
     "history": {
       "aliases-changed": "Plik lub jego aliasy w postaci dowiązań twardych uległy zmianie. Historia straciła ważność.",
       "attribute-too-large": "Atrybut folderu przekracza dopuszczalny rozmiar metadanych historii.",
@@ -843,7 +858,423 @@
       "attributes-too-large": "Atrybuty folderu przekraczają dopuszczalny rozmiar metadanych historii.",
       "copies-unverified": "Nie można zweryfikować powtórzonych kopii przed cofnięciem operacji.",
       "copy-incomplete": "Powtórzenie kopiowania nie zostało ukończone.",
-      "destination-occupied": "Nazwa docelowa w historii jest już zajęta: {path}"
+      "destination-occupied": "Nazwa docelowa w historii jest już zajęta: {path}",
+      "folder-changed-updating": "Folder historii zmienił się podczas aktualizowania jego zawartości.",
+      "folder-disappeared": "Zarejestrowany folder zniknął podczas operacji.",
+      "hard-link-owner": "Właściciel dowiązania twardego zmienił się podczas przesyłania.",
+      "inode-budget": "Lokalna historia przekracza swój limit wersji i-węzłów.",
+      "invalid-attributes": "Nieprawidłowe atrybuty folderu.",
+      "invalid-merge": "Nieprawidłowa historia scalonego folderu.",
+      "move-conflicts": "Nie można przywrócić folderów z historii przenoszenia bez konfliktów.",
+      "move-incomplete": "Ponawianie przenoszenia nie zostało ukończone.",
+      "namespace-unavailable": "Przestrzeń nazw dowiązań symbolicznych jest obecnie niedostępna.",
+      "no-inverse": "Nie udało się uzyskać odwrotnej historii dla przeniesionych elementów.",
+      "ownership-lost": "Nie udało się zachować uprawnień ani właściciela przywróconego folderu.",
+      "parent-changed": "Zmieniła się historia operacji dotycząca tego folderu.",
+      "parent-replaced": "Historia operacji zawierająca ten folder została zastąpiona.",
+      "provider-folder-changed": "Folder historii dostawcy uległ zmianie.",
+      "provider-metadata-lost": "Utracono dostęp do metadanych historii dostawcy.",
+      "published-changed": "Udostępniony folder zmienił się podczas zmiany jego nazwy.",
+      "return-occupied": "Docelowa nazwa dla historii przenoszenia jest zajęta: {path}",
+      "source-proof-lost": "Przywrócony folder źródłowy utracił potwierdzenie historii.",
+      "source-replaced": "Przywrócony folder źródłowy został zastąpiony.",
+      "sources-unconfirmed": "Nie udało się potwierdzić usunięcia niektórych elementów źródłowych.",
+      "special-files": "Historia operacji nie wspiera plików specjalnych.",
+      "stale": "Ten wpis historii operacji jest nieaktualny.",
+      "symlink-changed": "Odtwarzane dowiązanie symboliczne zmieniło się.",
+      "symlink-staging": "Nie udało się usunąć obszaru przejściowego dowiązania symbolicznego.",
+      "too-deep": "Ścieżki historii przekraczają obsługiwaną głębokość zagnieżdżenia.",
+      "tree-limit": "Historia operacji przekracza limit struktury drzewiastej.",
+      "unknown-folder": "Zarejestrowana operacja przechodzi przez nieznany folder."
+    },
+    "hub": {
+      "cleanup-transfer": "Czyszczenie anulowanego transferu",
+      "discard-undo": "Odrzucanie danych cofania",
+      "removal-changed": "Operacje na plikach zmieniły się podczas przygotowywania usuwania. Spróbuj ponownie.",
+      "retained-item": "Zachowany element wymaga sprawdzenia",
+      "temporary-folder": "Folder tymczasowy wymaga sprawdzenia"
+    },
+    "kind": {
+      "archive": "Operacja archiwizacji",
+      "archive-drag": "Przygotowanie do przeciągnięcia z archiwum",
+      "batch-rename": "Zmiana nazw wielu plików",
+      "copy": "Kopiowanie plików",
+      "create-document": "Tworzenie dokumentu",
+      "create-file": "Tworzenie pliku",
+      "create-folder": "Tworzenie folderu",
+      "create-link": "Tworzenie dowiązania",
+      "create-links": "Tworzenie dowiązań",
+      "delete-from-trash": "Usuwania z kosza",
+      "delete-permanently": "Usuwanie trwałe",
+      "empty-trash": "Opróżnianie kosza",
+      "extract": "Rozpakowywanie archiwum",
+      "move": "Przenoszeni plików",
+      "move-out-trash": "Przenoszenie poza kosz",
+      "move-to-trash": "Przenoszenie do kosza",
+      "permissions": "Zmiana uprawnień",
+      "rename": "Zmiana nazwy elementu",
+      "restore": "Przywracanie z kosza",
+      "save-image": "Zapisywanie obrazu"
+    },
+    "outcome": {
+      "completed": "Ukończono",
+      "copied": "Skopiowano",
+      "deleted": "Usunięto",
+      "deletion-unconfirmed": "Usuwanie nie potwierdzone",
+      "extracted": "Rozpakowane",
+      "incomplete": "Niekompletne zmiany",
+      "linked": "Utworzono dowiązanie",
+      "move-unconfirmed": "Przenoszenie niepotwierdzone",
+      "moved": "Przeniesione",
+      "not-deleted": "Nie usunięto",
+      "not-moved": "Nie przeniesiono",
+      "not-restored": "Nie przywrócono",
+      "not-trashed": "Nie przeniesiono do kosza",
+      "partial": "Częściowo",
+      "permissions-updated": "Uprawnienie zaktualizowane",
+      "restore-unconfirmed": "Przywracanie niepotwierdzone",
+      "restored": "Przywrócono",
+      "transferred": "Przesłano",
+      "trashed": "Przeniesiono do kosza"
+    },
+    "panel": {
+      "clear": "Wyczyść",
+      "clear-tooltip": "Usuń ukończone operacje z listy",
+      "current-item": "Obecnie: {item}",
+      "empty": "Brak operacji na plikach ",
+      "pause": "Pauza",
+      "resume": "Wznowienie",
+      "retry-failed": "Ponów nieudane",
+      "review": "Przejrzyj",
+      "title": "Operacje na plikach",
+      "title-active": "Aktywne operacje na plikach - {count}",
+      "window-title": "Operacje na plikach"
+    },
+    "phase": {
+      "awaiting-confirmation": "Oczekiwanie na potwierdzenie",
+      "awaiting-conflict": "Oczekiwanie na rozstrzygnięcie konfliktu",
+      "awaiting-password": "Oczekiwanie na hasło",
+      "checking-rename": "Sprawdzanie podglądu zmiany nazw…",
+      "cleaning-up": "Sprzątanie...",
+      "collecting-targets": "Zbieranie celów...",
+      "compressing": "Kompresowanie...",
+      "extracting": "Rozpakowywanie...",
+      "measuring-size": "Kalkulowanie rozmiaru...",
+      "paused": "Zatrzymane",
+      "preparing": "Przygotowywanie...",
+      "publishing-output": "Publikowanie wyniku…",
+      "reading-archive": "Odczytywanie archiwum...",
+      "undoing-creation": "Cofanie tworzenia…",
+      "writing-device": "Zapisywanie do urządzenia…"
+    },
+    "progress": {
+      "archives": "{done} z {count} archiwum · {summary}",
+      "archives-named": "{done} z {count} archiwum · {name} · {summary}",
+      "archives-named-plural": "{done} z {count} archiwów · {name} · {summary}",
+      "archives-plural": "{done} z {count} archiwów · {summary}",
+      "done-at-least": "{done} z co najmniej {total}",
+      "done-total": "{done} z {total}",
+      "entries-processed": "{count} pozycji · przetworzono {size}",
+      "entries-processed-plural": "{count} pozycji · przetworzono {size}",
+      "files": "{done} z {count}{plus} pliku",
+      "files-plural": "{done} z {count}{plus} plików",
+      "files-short": "{done}/{count}{plus} pliku",
+      "files-short-plural": "{done}/{count}{plus} plików",
+      "items": "{done} z {count} elementu",
+      "items-plural": "{done} z {count} elementów",
+      "size-at-least": "co najmniej {size} jak dotąd",
+      "size-found": "znaleziono {size}+",
+      "size-transferred": "przesłano {size}",
+      "time-left": "pozostało {time}",
+      "transferred-so-far": "aktualnie przesłano {size}",
+      "transferred-sources": "{size} transferred · {done} of {count} source items",
+      "transferred-sources-plural": "przeniesiono {size} · {done} z {count} elementów źródłowych"
+    },
+    "redo": {
+      "batch-rename": "Ponów wsadową zmianę nazw",
+      "batch-rename-action": "Ponów wsadową zmianę nazw",
+      "copy": "Ponów kopiowanie",
+      "create-document": "Ponów tworzenie dokumentu",
+      "create-file": "Ponów tworzenie pliku",
+      "create-folder": "Ponów tworzenie folderu",
+      "create-link": "Ponów tworzenie dowiązania",
+      "create-links": "Ponów tworzenie dowiązań",
+      "move": "Ponów przenoszenie",
+      "move-to-trash": "Ponów przenoszenie do kosza",
+      "rename": "Ponów zmianę nazwy",
+      "rename-action": "Ponów zmianę nazwy",
+      "save-image": "Ponów zapisywanie obrazu",
+      "title": "Ponów: {title}"
+    },
+    "undo": {
+      "batch-rename": "Cofnij wsadową zmianę nazw",
+      "batch-rename-action": "Cofnij wsadową zmianę nazw",
+      "copy": "Cofnij kopiowanie",
+      "create-document": "Cofnij kopiowanie dokumentu",
+      "create-file": "Cofnij utworzenie pliku",
+      "create-folder": "Cofnij utworzenie folderu",
+      "create-link": "Cofnij utworzenie dowiązania",
+      "create-links": "Cofnij utworzenie dowiązań",
+      "move": "Cofnij przenoszenie",
+      "move-to-trash": "Cofnij przeniesienie do kosza",
+      "rename": "Cofnij zmianę nazwy",
+      "rename-action": "Cofnij zmianę nazwy",
+      "save-image": "Cofnij zapisywanie obrazu",
+      "title": "Cofnij: {title}"
+    }
+  },
+  "launch": {
+    "chooser": {
+      "default-entry": "{name} (Default)",
+      "default-saved-changed": "Zapisano wartość domyślną, ale element uległ zmianie. Wybierz go ponownie.",
+      "item-changed": "Element się zmienił. Wybierz go ponownie.",
+      "loading": "Ładownie aplikacji...",
+      "no-match": "Brak pasujących aplikacji. ",
+      "search-placeholder": "Wyszukaj aplikacje...",
+      "set-default": "Użyj jako domyślne dla tego typu plików",
+      "show-other": "Pokaż inne aplikacje",
+      "show-suggested": "Pokaż proponowane aplikacje",
+      "title": "Otwórz za pomocą",
+      "title-plural": "Otwórz {count} elementów za pomocą",
+      "too-many": "Więcej aplikacji pasuje do zapytania. Zawęź wyszukiwanie."
+    },
+    "confirm": {
+      "hint": "Uruchom to polecenie tylko wtedy, gdy ufasz temu aktywatorowi. Uprawnienie dotyczy tylko tego uruchomienia.",
+      "launch-once": "Uruchom raz",
+      "title": "Uruchomić aktywator aplikacji?"
+    },
+    "desktop-entry": {
+      "changed-reading": "Aktywator uległ zmianie podczas odczytu.",
+      "command-too-long": "Polecenie aktywatora przekracza 8 KiB.",
+      "data-dir-relative": "Ścieżka katalogu danych XDG musi być bezwzględna.",
+      "invalid-utf8": "Aktywator musi zawierać tekst w poprawnym kodowaniu UTF-8",
+      "launch-failed": "Nie udało się uruchomić aplikacji",
+      "no-exec": "Tylko aktywatory z ustawionym poleceniem w \"Exec\" mogą zostać uruchomione.",
+      "size-invalid": "Aktywator jest pusty albo przekracza 256 KiB.",
+      "terminal-ignored": "Aktywatory aplikacji samodzielnie określają sposób działania terminala.",
+      "unavailable": "Aktywator albo polecenie ustawione w nim jest niedostępne."
+    },
+    "file": {
+      "default-change-failed": "Nie mogę zmienić domyślnej aplikacji.",
+      "default-not-editable": "Dla tego typu pliku nie można edytować aplikacji domyślnej.",
+      "no-application": "Żadna aplikacja nie jest powiązana z tym plikiem.",
+      "open-failed": "Nie mogę otworzyć tego pliku."
+    },
+    "program": {
+      "cancelled": "Uruchamianie anulowane.",
+      "changed": "Program uległ zmianie. Wybierz go ponownie przed uruchomieniem.",
+      "cwd-not-native": "Uruchamianie programów wymaga lokalnego folderu roboczego.",
+      "invalid-request": "Nieprawidłowy program lub zaznaczono zbyt wiele plików.",
+      "not-executable": "Zezwól na wykonywanie tego pliku we Właściwościach przed jego uruchomieniem.",
+      "not-native": "Uruchamianie programów wymaga lokalnego pliku znajdującego się poza Koszem.",
+      "not-regular": "Można uruchamiać tylko zwykłe programy i skrypty.",
+      "not-runnable": "Ten plik nie jest programem ELF ani skryptem z wierszem interpretera.",
+      "start-failed": "Nie udało się uruchomić programu.",
+      "started": "Program został uruchomiony.",
+      "target-changed": "Docelowy program uległ zmianie. Wybierz go ponownie przed uruchomieniem."
+    },
+    "scripts": {
+      "argument-limit": "Zaznaczone ścieżki przekraczają limit argumentów skryptu.",
+      "empty": "Brak zainstalowanych skryptów",
+      "folder-changed": "Folder ze skryptami uległ zmianie. Otwórz ponownie menu.",
+      "folder-not-native": "Folder ze skryptami musi znajdować się w systemie plików.",
+      "folder-unsafe": "Folder skryptów musi należeć do ciebie albo do root-a i nie może posiadać praw zapisu dla innych.",
+      "limit-reached": "Limit skryptów został osiągnięty",
+      "loading": "Ładowanie skryptów",
+      "native-files-only": "Skrypty aktualnie akceptują pliki z sytemu plików z poza kosza.",
+      "open-folder": "Otwórz folder skryptów"
+    },
+    "terminal": {
+      "command-too-long": "Komenda terminala musi być w jeden linie i nie większa niż 4096 bytes.",
+      "exit-failed": "Terminal zakończył działanie z błędem.",
+      "folder-inaccessible": "Lokalizacja terminala nie jest folderem dostępnym.",
+      "folder-not-native": "Otwarcie terminala tutaj wymaga folderu w systemie plików.",
+      "invalid-command": "Niepoprawna komenda terminala: {error}",
+      "launch-failed": "Nie udało się uruchomić terminala.",
+      "location-arg-invalid": "Pole lokalizacji aktywatora musi być osobnym argumentem.",
+      "named-not-found": "Nie znaleziono terminala \"{name}”. Sprawdź Ustawienia > Ogólne > Terminal.",
+      "no-exec": "Aplikacja terminala nie zawiera polecenia do uruchomienia.",
+      "none-found": "Terminal nie został znaleziony. Wybierz terminal w  Ustawienia > Ogólne > Terminal.",
+      "prepare-failed": "Nie udało się przygotować aplikacji terminala.",
+      "unavailable": "Brak dostępnego terminala. Sprawdź Ustawienia > Ogólne > Terminal."
+    }
+  },
+  "location": {
+    "admin": {
+      "badge": "Administrator",
+      "invalid-uri": "Lokalizacje administratora wymagają schematu admin:/// bez hosta, danych logowania,",
+      "tooltip": "Dostęp administratora · Wróć do zwykłego dostępu"
+    },
+    "backend": {
+      "admin-unavailable": "Dostęp administratora jest niedostępny. Zainstaluj lub włącz backend administracyjny GVfs, Polkit oraz agenta uwierzytelniania środowiska graficznego, a następnie uruchom ponownie Luciole.",
+      "scheme-unavailable": "Obsługa schematu {scheme}:// w środowisku graficznym jest niedostępna. Zainstaluj lub włącz odpowiedni backend GIO/GVfs i usługi sesji, a następnie uruchom ponownie Luciole."
+    },
+    "breadcrumb": {
+      "parents": "Foldery nadrzędne"
+    },
+    "discovery": {
+      "dns-sd-unavailable": "Wykrywanie DNS-SD jest niedostępne: {error}",
+      "no-multicast": "Nie jest dostępny żaden interfejs sieciowy z obsługą multicastu."
+    },
+    "listing": {
+      "link-target-missing": "Cel dowiązania symbolicznego jest niedostępny. Może nie istnieć lub zawierać pętlę dowiązań.",
+      "reading-metadata": "Wczytywanie metadanych…",
+      "trash-unavailable": "Przeglądanie kosza jest niedostępne. Usługa kosza środowiska graficznego nie jest dostępna.",
+      "tree-limit": "Osiągnięto limit elementów w drzewie. Otwórz ten folder, aby wyświetlić wszystkie."
+    },
+    "monitor": {
+      "network-refresh": "Odśwież, aby zaktualizować ten folder sieciowy.",
+      "network-unsupported": "Nie można śledzić zmian sieciowych; odśwież widok, aby zaktualizować.",
+      "recent-unsupported": "Nie można śledzić ostatnich zmian; odśwież widok, aby zaktualizować.",
+      "remote-unsupported": "Monitorowanie zdalnych zmian nie zostało jeszcze zaimplementowane.",
+      "trash-refresh": "Odśwież aby zaktualizować widok kosza."
+    },
+    "mount": {
+      "cancelled": "Montowanie anulowane.",
+      "failed": "Nie da się zamontować lokalizacji.",
+      "no-folder": "Dysk został zamontowany bez dostępnego folderu.",
+      "no-local-path": "Skonfigurowany punkt montowania wymaga lokalnej ścieżki.",
+      "timeout": "Zatrzymano oczekiwanie na montowanie. Operacja może jeszcze się zakończyć."
+    },
+    "open": {
+      "empty-path": "Wprowadź ścieżkę albo URI.",
+      "files-unsupported": "Otwieranie plików nie jest jeszcze dostępne.",
+      "network-no-target": "Ta lokalizacja sieciowa nie ma prawidłowego celu. Odśwież widok i spróbuj ponownie.",
+      "recent-not-file": "Ten element na liście ostatnich nie wskazuje już pliku.",
+      "trashed-item": "Przed otwarciem przywróć ten element."
+    },
+    "search": {
+      "filter-hint": "Filtrowanie nazw tylko w bieżącym folderze",
+      "filter-placeholder": "Filtruj pliki...",
+      "filter-tooltip": "Filtrowanie bieżącego folderu: kliknij, aby szukać w podfolderach",
+      "recursive-hint": "Wyszukaj po nazwie w tym folderze i folderach podżędnych",
+      "recursive-placeholder": "Wyszukiwanie plików....",
+      "recursive-tooltip": "Przeszukiwanie podfolderów: kliknij, aby filtrować wyniki wyłącznie w bieżącym folderze"
+    },
+    "selection": {
+      "listing-unavailable": "en element nie jest dostępny do zaznaczenia.",
+      "single-only": "Tylko jeden element może być wybrany."
+    },
+    "suggestions": {
+      "more-hint": "Użyj strzałek, aby zobaczyć więcej wyników.",
+      "more-matches": "Więcej wyników; pisz, aby zawęzić.",
+      "unavailable": "Sugestie folderów niedostępne."
+    },
+    "title": {
+      "home": "Folder domowy",
+      "location": "Lokalizacja",
+      "network": "Sieć",
+      "trash": "Kosz"
+    }
+  },
+  "mounts": {
+    "auth": {
+      "failed": "Uwierzytelnianie nie powiodło się.",
+      "request-failed": "Nie udało się uzyskać uwierzytelnienia administratora.",
+      "unsupported-method": "Dostawca zażądał nieobsługiwanej metody uwierzytelniania."
+    },
+    "dialog": {
+      "connect": "Połącz",
+      "drive-confirm-title": "Potwierdzenie wyboru dysku",
+      "request-expired": "To żądanie nie jest już aktywne.",
+      "server-confirm-title": "Potwierdzeni wybory serwera",
+      "server-title": "Połącz z serwerem",
+      "unlock": "Odblokuj",
+      "unlock-title": "Odblokuj dysk"
+    },
+    "drive": {
+      "in-use": "Dysk jest w użyciu.",
+      "mount": "Montuj",
+      "not-removable": "Tego dysku nie można już odłączyć.",
+      "process": "proces {pid}",
+      "unavailable": "Ten dysk jest już niedostępny",
+      "volume-fallback": "Wolumin"
+    },
+    "field": {
+      "domain": "Domena",
+      "guest": "Gość",
+      "password": "Hasło",
+      "username": "Nazwa użytkownika",
+      "username-required": "Podaj nazwę użytkownika albo połącz jako gość."
+    },
+    "removal": {
+      "releasing": "Luciole wciąż zapisuje pliki na tym dysku. Spróbuj ponownie."
+    },
+    "system": {
+      "automount-unavailable": "Funkcja automatycznego montowania systemu w lokalizacji {path} jest niedostępna.",
+      "share-not-mounted": "Oczekiwany udział nie jest zamontowany w {path}."
+    }
+  },
+  "permissions": {
+    "account": {
+      "group-not-found": "Grupa nie została znaleziona.",
+      "id-invalid": "Identyfikator konta wykracza poza dopuszczalny zakres.",
+      "lookup-failed": "Wyszukiwanie konta nie powiodło się: {error}",
+      "lookup-size-limit": "Wyszukiwanie konta przekroczyło limit rozmiaru.",
+      "missing": "Podaj nazwę konta albo numer ID.",
+      "not-found": "Nie znaleziono konta {role}.",
+      "user-role": "Użytkownik"
+    },
+    "acl": {
+      "access-empty": "Lista kontroli dostępu (ACL) nie może być pusta.",
+      "access-list": "Lista kontroli dostępu (ACL)",
+      "account-id-invalid": "Nieprawidłowy identyfikator konta ACL.",
+      "account-not-allowed": "Tylko wpisy dotyczące konkretnych użytkowników lub grup mogą być powiązane z kontem.",
+      "default-list": "Domyślna lista kontroli dostępu (ACL)",
+      "default-policy-invalid": "Nieprawidłowa domyślna polityka ACL.",
+      "default-policy-required": "Przed zmianą reguł domyślnych wybierz opcję „Edytuj istniejące” lub „Utwórz”.",
+      "duplicate-change": "Każde konto lub rolę ACL można zmienić tylko raz na listę.",
+      "editor-entry-limit": "Edytor ACL obsługuje maksymalnie 128 wpisów na listę.",
+      "entry-limit": "ACL przekracza limit 128 wpisów ustalony przez edytora.",
+      "entry-type-unsupported": "Nieobsługiwany typ wpisu ACL.",
+      "inspect-unavailable": "Kontrola ACL jest niedostępna.",
+      "mask-conflict": "Wybierz opcję ręcznej zmiany bitów maski lub automatyczną politykę stosowania maski.",
+      "mask-required": "Nie można zdjąć maski, dopóki obowiązują określone reguły.",
+      "owning-group-missing": "Brak reguły grupy",
+      "patch-invalid": "Nieprawidłowa poprawka ACL lub zbyt duża liczba reguł (maksymalnie 128 na listę).",
+      "rule-change-invalid": "Nieprawidłowa zmiana reguły ACL.",
+      "structure-invalid": "Nieprawidłowa lista ACL: wymagane są uprawnienia dla właściciela, grupy właścicielskiej i pozostałych użytkowników; konta o określonych nazwach muszą posiadać maskę i unikalne identyfikatory.",
+      "tag-invalid": "Nieprawidłowy tag ACL lub uprawnienia.",
+      "unavailable": "ACL niedostępny: {error}"
+    },
+    "acl-editor": {
+      "add-defaults": "Dodaj ustawienia domyślne",
+      "add-defaults-tooltip": "Zacznij od reguł tego folderu",
+      "add-group": "Dodaj grupę",
+      "add-user": "Dodaj użytkownika",
+      "defaults-hint": "Nowe pliki i foldery dziedziczą te reguły; istniejące zachowują swoje.",
+      "defaults-title": "Domyślne dla nowych elementów",
+      "effective": "Efektywne {rights}",
+      "execute": "Uruchomienie",
+      "group": "Grupa",
+      "group-placeholder": "Grupa albo numer ID",
+      "mask": "Maska",
+      "others": "Inni",
+      "owner": "Właściciel",
+      "owning-group": "Grupa właściciela",
+      "read": "Odczyt",
+      "recalculate-mask": "Przelicz maskę",
+      "recalculate-tooltip": "Ustaw maskę jako sumę uprawnień grupy będącej właścicielem i nazwanych reguł.",
+      "remove-defaults": "Usuń domyślne",
+      "remove-rule": "Usuń regułę",
+      "rules-hint": "Reguły nadają uprawnienia kolejnym użytkownikom i grupom. Maska ogranicza grupę właściciela i nazwane reguły — wyższe uprawnienia wyświetlają wartość efektywną.",
+      "rules-title": "Reguły",
+      "saving": "Zapisywanie uprawnień…",
+      "unsaved": "Niezapisane zmiany uprawnień.",
+      "unsupported-target": "Podgląd ACL jest dostępny tylko dla pojedynczego pliku systemowego lub folderu.",
+      "user": "Użytkownik",
+      "user-placeholder": "Nazwa użytkownika albo ID",
+      "write": "Zapis"
+    },
+    "acl-tag": {
+      "effective": "efektywne",
+      "group": "grupa",
+      "mask": "maska",
+      "none": "brak",
+      "other": "inni",
+      "owner": "właściciel",
+      "owning-group": "grupa właściciela",
+      "user": "użytkownik"
     }
   }
 }

@@ -66,6 +66,8 @@ namespace luciole {
     bool metadataPending(std::span<const EntryId> ids, std::uint8_t details = 0) const;
     void requestDetails(EntryId id, std::uint8_t details) const;
     void setSort(SortOptions options);
+    // Keep existing search rows in place as matches arrive. Returns true if releasing the hold re-sorted them.
+    bool setSearchOrderHeld(bool held);
     void setGroupingEnabled(bool enabled);
     void refreshGroupingDate();
     Grouping grouping() const { return m_groupingEnabled && !m_preserveRootOrder ? m_sort.grouping : Grouping::None; }
@@ -79,6 +81,7 @@ namespace luciole {
     bool singleSelection() const { return m_singleSelection; }
 
     const DirectorySnapshot& snapshot() const { return m_snapshot; }
+    bool insertedAfter(EntryId id, std::uint64_t generation) const;
     const std::vector<EntryId>& rows() const { return m_rows; }
     const DirectoryEntry* entry(EntryId id) const;
     // Returns the entry only if its facts are already loaded, without requesting metadata.
@@ -112,6 +115,7 @@ namespace luciole {
   private:
     // Per-entry keys live NUL-terminated in m_keyText; presentations hold offsets.
     struct Presentation {
+      std::uint64_t firstSeen = 0;
       std::uint32_t sortKey = 0;
       // kNoKey when the folded display name equals the display name; see filterText().
       std::uint32_t filterKey = kNoKey;
@@ -129,7 +133,8 @@ namespace luciole {
     void prepareSortKeys();
     void prepareGroups();
     void projectGroups();
-    void rebuildProjection(bool resort = true);
+    enum class ProjectionChange : std::uint8_t { Refresh, Filter, Reorder };
+    void rebuildProjection(ProjectionChange change = ProjectionChange::Refresh);
     void reconcileSelection();
     void notify() const;
     bool canSelect() const;
@@ -140,6 +145,7 @@ namespace luciole {
       std::uint32_t source;
       bool directory; // A folder or a link to one, for Folders first.
       bool hidden;
+      std::uint16_t searchDepth;
       const Presentation* presentation;
       // The value a numeric sort field compares, nullopt while unknown.
       std::optional<std::uint64_t> number;
@@ -183,6 +189,8 @@ namespace luciole {
     std::optional<EntryId> m_scrollAnchor;
     bool m_selectionAvailable = false;
     bool m_preserveRootOrder = false;
+    bool m_searchOrderHeld = false;
+    bool m_searchSortPending = false;
     bool m_singleSelection = false;
     EntryFilter m_entryFilter;
     std::function<void()> m_changed;

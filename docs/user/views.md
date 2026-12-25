@@ -56,6 +56,12 @@ Expanded list folders keep their children in the parent's group. Columns view an
 
 **Settings → List Columns** controls which columns show and their order. Extra columns include accessed and created time, owner, group, permissions, location and items. Missing metadata shows as unavailable.
 
+Media columns add Dimensions, Width, Height, Orientation and Date Photographed for images; Duration, Bit Rate, codecs, Album, Artist, Genre, Release Year and Track for audio and video; and Aspect Ratio, Color Space, Frame Rate and Pixel Format for video, grouped in the header menu under Image, Audio and Video. Right-click a column header, or press the menu key while it is focused, to show or hide columns and to move or reset them.
+
+Click a media column header to sort by it. In the toolbar and main menu, **Sort** groups media fields under **Image**, **Audio** and **Video**. Right-click the folder background and choose **Sort** to see them in one list.
+
+Media columns read each file itself; folders, links, images over 64 MiB, remote locations and network filesystems leave the cell blank. Search results carry the facts their folder's listing already probed and leave the cell blank otherwise.
+
 Folders show their recursive size in the **Size** column, computed in the background for visible rows. The cell stays blank until the calculation finishes, and `≥` marks a partial result. Network folders stay blank. **Calculate Folder Sizes** in Settings turns this off. **Folder Size Limit**, below it, sets how many items are counted per folder, here and in the preview; larger folders show a partial size. **No Limit** always gives the exact size but costs more CPU on very large folders.
 
 The **Items** column shows how many items each folder directly holds, counting what opening the folder would list: hidden and backup files count only while they are shown. Luciole reads only the names inside each folder, so counts are quick and fill in apart from sizes, whether or not **Calculate Folder Sizes** is on. Files, links to folders and network folders leave the cell blank.
@@ -95,6 +101,8 @@ Overflowing names are shortened in the middle by default, keeping the beginning 
 ## Format dates and times
 
 File dates default to ISO 24-hour (`2026-12-03 19:34`). **Settings → Views → Date Format** also offers **Friendly** (`Today, 05:05`, `Yesterday, 19:34`, `Nov 10, 07:15`, `Aug 9, 2025`) and **Relative** (`5 minutes ago`, `Yesterday`, `3 weeks ago`) for List columns, Grid captions and archives, refreshing visible rows once a minute while open. **Settings → Views → Time Format** switches between **24-Hour** and **12-Hour** clocks everywhere timestamps appear; tooltips, Properties, Preview and transfer conflict dialogs keep exact dates so hovering or inspecting a file always shows the exact timestamp.
+
+Hovering an item shows its name, type, size (files only), modified date and, for links, its target. File sizes read as a plain byte count below 1 KiB and as KiB, MiB, GiB and larger units above it, as in Properties and the list.
 
 ## Show custom folder icons
 

@@ -63,6 +63,7 @@ namespace luciole {
     OpenInNewTabBackground,
     OpenInOtherPane,
     OpenInNewWindow,
+    ContainingFolder,
     AdministratorAccess,
     ToggleSelection,
     Rename,
@@ -115,7 +116,7 @@ namespace luciole {
     SelectTab8,
     SelectTab9,
   };
-  inline constexpr std::size_t kKeybindCommandCount = 80;
+  inline constexpr std::size_t kKeybindCommandCount = 81;
   inline constexpr std::size_t kMaxKeybindChords = 4;
   inline constexpr std::array<KeybindScope, 3> kKeybindScopes{
       KeybindScope::Controls, KeybindScope::FileBrowser, KeybindScope::TabsAndWindows

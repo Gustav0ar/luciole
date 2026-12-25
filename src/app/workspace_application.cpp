@@ -77,24 +77,63 @@ namespace {
   constexpr float kTabEdgeStep = 14.0F;
   // The pointer rests this long near an end before the bar scrolls, so clicking an outer tab does not move it away.
   constexpr std::chrono::milliseconds kTabHoverDwellDelay{300};
+  constexpr std::chrono::seconds kSessionQuietPeriod{22};
+  constexpr std::chrono::seconds kSessionMaxDelay{60};
+
+  struct ScopedFlag {
+    bool& value;
+    bool previous;
+    ScopedFlag(bool& target, bool next) : value(target), previous(std::exchange(target, next)) {}
+    ~ScopedFlag() { value = previous; }
+  };
+
+  Button::ButtonPalette tabPalette(bool inactive) {
+    auto palette = Button::defaultPalette(ButtonVariant::Ghost);
+    palette.hover.bg = colorSpecFromRole(ColorRole::SurfaceContainerHigh);
+    palette.hover.label = colorSpecFromRole(ColorRole::OnSurface);
+    palette.pressed.bg = colorSpecFromRole(ColorRole::SurfaceContainerHighest);
+    palette.pressed.label = colorSpecFromRole(ColorRole::OnSurface);
+    if (inactive) {
+      const auto fill = colorSpecFromRole(ColorRole::PrimaryContainer);
+      palette.selected = Button::ButtonStateColors{
+          .bg = fill, .border = fill, .label = colorSpecFromRole(ColorRole::OnPrimaryContainer)
+      };
+    }
+    return palette;
+  }
 } // namespace
 
 WorkspaceApplication::WorkspaceApplication(
     WaylandConnection& connection, RenderContext& renderer, TextInputService& input,
-    luciole::WaylandTextClipboard& clipboard, luciole::BrowserSettings settings
+    luciole::WaylandTextClipboard& clipboard, luciole::BrowserSettings settings, luciole::StartupMode mode
 )
     : m_connection(connection), m_renderer(renderer), m_input(input), m_clipboard(clipboard),
       m_defaults(std::move(settings)), m_palette(m_defaults.colorScheme),
       m_preferences(luciole::ConfigPaths::fromEnvironment()), m_pins(luciole::StateStore::pathFromEnvironment()),
       m_folderViews(luciole::FolderViewStore::pathFromEnvironment(), m_defaults.rememberFolderViews) {
-  m_preferences.setChangedCallback([this](const std::string& error) {
+  m_model.setTabsPerPane(m_defaults.tabsPerPane);
+  m_preferences.setChangedCallback([this, mode](const std::string& error) {
     if (m_preferences.settings()) {
+      const bool wasRestoring = m_defaults.restoreLastWindow;
       m_defaults = m_preferences.settings()->browser;
+      m_model.setTabsPerPane(m_defaults.tabsPerPane);
+      if (mode != luciole::StartupMode::FileChooserService && wasRestoring != m_defaults.restoreLastWindow) {
+        cancelSessionSave();
+        m_preserveSaved = false;
+        if (m_defaults.restoreLastWindow) {
+          // Supersede any pending clear from when restoration was disabled.
+          saveWindow(browsingWindow());
+        } else {
+          m_restoreWindow.reset();
+          m_pins.saveWindows({});
+        }
+      }
       luciole::setActiveKeybinds(m_defaults.keybinds);
       // Strip tooltips embed shortcut labels; clear the cache so rebuildStrip regenerates them.
       for (auto& [id, host] : m_hosts) {
         (void)id;
-        host->labels.clear();
+        host->refreshStrip = true;
+        host->surface.requestLayout();
       }
       // Live Style bindings update open widgets; controls built afterwards pick the values up directly.
       Style::setCornerRadiusScale(static_cast<float>(m_defaults.cornerRadiusScale));
@@ -141,32 +180,22 @@ WorkspaceApplication::WorkspaceApplication(
             host->tooltip->dismiss();
           }
           const auto found = m_model.windows().find(windowId);
-          if (found == m_model.windows().end()) {
+          if (found == m_model.windows().end() || !found->second.active) {
             return luciole::FileDropTarget{};
           }
-          for (const auto& [tab, button] : host->buttons) {
-            if (host->tabScroll->containsScenePoint(x, y) && button->containsScenePoint(x, y)) {
-              if (const auto layout = m_model.layout(tab)) {
-                if (const auto destination = m_pages.at(layout->active)->location()) {
-                  float bx = 0, by = 0;
-                  Node::absolutePosition(button, bx, by);
-                  return m_pages.at(found->second.active)
-                      ->externalDestination(*destination, LayoutRect{bx, by, button->width(), button->height()});
-                }
-              }
-            }
+          auto& active = *m_pages.at(found->second.active);
+          if (active.sidebarOverlays(x, y)) {
+            return active.externalDrop(x, y, pins);
           }
-          if (found->second.active && m_pages.at(found->second.active)->sidebarOverlays(x, y)) {
-            return m_pages.at(found->second.active)->externalDrop(x, y, pins);
+          if (const auto tab = tabDestination(*host, x, y)) {
+            return active.externalDestination(tab->first, tab->second);
           }
           for (const auto pageId : host->mounted) {
             if (m_pages.at(pageId)->contains(x, y)) {
               return m_pages.at(pageId)->externalDrop(x, y, pins);
             }
           }
-          if (found->second.active) {
-            return m_pages.at(found->second.active)->externalDrop(x, y, pins);
-          }
+          return active.externalDrop(x, y, pins);
         }
         return luciole::FileDropTarget{};
       },
@@ -180,12 +209,6 @@ WorkspaceApplication::WorkspaceApplication(
     }
   });
   m_pins.setChangedCallback([this] {
-    if (m_pendingWindows && m_pins.editable()) {
-      auto windows = std::exchange(m_pendingWindows, std::nullopt);
-      if (!m_pins.saveWindows(*windows)) {
-        m_pendingWindows = std::move(*windows);
-      }
-    }
     for (auto& [id, page] : m_pages) {
       (void)id;
       page->placesChanged();
@@ -194,7 +217,7 @@ WorkspaceApplication::WorkspaceApplication(
   m_drives.setChangedCallback([this] {
     for (auto& [id, page] : m_pages) {
       (void)id;
-      page->placesChanged();
+      page->drivesChanged();
     }
   });
   m_drives.setUsageChangedCallback([this] {
@@ -222,11 +245,21 @@ WorkspaceApplication::WorkspaceApplication(
       page->thumbnailsChanged();
     }
   });
-  luciole::StateStore state(luciole::StateStore::pathFromEnvironment());
-  if (state.load()) {
-    m_savedWindows = state.state().windows;
-  }
   m_pins.reload();
+  if (mode != luciole::StartupMode::FileChooserService) {
+    m_model.setSessionChangedCallback([this](auto window) { sessionChanged(window); });
+    if (m_defaults.restoreLastWindow) {
+      luciole::StateStore state(luciole::StateStore::pathFromEnvironment());
+      const bool loaded = state.load();
+      if (loaded && !state.state().windows.empty()) {
+        m_restoreWindow = state.state().windows.back();
+      }
+      // A failed read must not let a fallback Home window overwrite a recoverable session.
+      m_preserveSaved = !loaded || m_restoreWindow.has_value();
+    } else {
+      m_pins.saveWindows({});
+    }
+  }
 }
 
 SharedTextureCache& WorkspaceApplication::imageTextures() { return m_icons.textures(); }
@@ -259,7 +292,7 @@ void WorkspaceApplication::open(const luciole::InstanceRequest& request) {
   if (existing && request.locations.empty()) {
     // A bare launch only raises the window.
     auto& host = *m_hosts.at(existing);
-    select(existing, m_model.windows().at(existing).selected);
+    select(existing, m_model.windows().at(existing).active);
     m_connection.extension<luciole::DesktopIntegration>().activate(request.activationToken, host.surface.wlSurface());
     return;
   }
@@ -269,9 +302,10 @@ void WorkspaceApplication::open(const luciole::InstanceRequest& request) {
   }
   auto& host = *m_hosts.at(window);
   luciole::TabId first = 0;
+  const ScopedFlag suppress(m_suppressSession, m_preserveSaved);
   if (request.locations.empty()) {
     if (restoreLastWindow(window)) {
-      first = m_model.windows().at(window).selected;
+      first = m_model.windows().at(window).active;
     } else {
       first = newTab(window, std::nullopt);
     }
@@ -320,6 +354,7 @@ void WorkspaceApplication::show(const luciole::FileManagerRequest& request) {
   if (!window) {
     throw std::runtime_error(m_pages.size() >= pageLimit ? kNoPageForWindow : kNoTabForWindow);
   }
+  const ScopedFlag suppress(m_suppressSession, m_preserveSaved);
   luciole::TabId first = 0;
   for (auto& [folder, items] : groups) {
     const auto tab = newTab(window, folder, items.empty() ? PageSource::Launch : PageSource::Folder);
@@ -448,12 +483,26 @@ bool WorkspaceApplication::updateIconColorScheme() {
 }
 
 bool WorkspaceApplication::running() {
+  const bool quitting = g_stopRequested != 0;
+  bool savedFinal = false;
   bool live = false;
   for (auto& [id, host] : m_hosts) {
-    if (g_stopRequested && host->surface.isRunning()) {
+    if (quitting && host->surface.isRunning()) {
       host->surface.close();
     }
     if (!host->surface.isRunning() && !host->closed) {
+      if (!host->chooser && !savedFinal) {
+        // Several close events and a quit signal may arrive together. Choose before removing any pages.
+        const auto surviving = browsingWindow();
+        if (quitting || !surviving) {
+          saveFinalSession(browsingWindow(true));
+          savedFinal = true;
+        } else if (m_defaults.restoreLastWindow && !m_preserveSaved) {
+          m_restoreWindow = savedWindow(id);
+          cancelSessionSave();
+          saveWindow(surviving);
+        }
+      }
       host->closed = true;
       if (host->tooltip) {
         host->tooltip->dismiss();
@@ -464,19 +513,11 @@ bool WorkspaceApplication::running() {
       }
       // Leave the workspace before the pages close their dialogs, so a job that applies changes keeps running.
       if (auto found = m_model.windows().find(id); found != m_model.windows().end()) {
-        // A chooser window never replaces the saved browsing session.
-        if (!host->chooser) {
-          if (m_defaults.restoreLastWindow) {
-            if (auto saved = savedWindow(id)) {
-              saveWindows({std::move(*saved)});
-            }
-          } else {
-            saveWindows({});
+        const auto panes = found->second.panes;
+        for (const auto& pane : panes) {
+          for (auto tab : pane.tabs) {
+            m_model.close(tab);
           }
-        }
-        const auto tabs = found->second.tabs;
-        for (auto tab : tabs) {
-          m_model.close(tab);
         }
         m_model.removeWindow(id);
       }
@@ -497,7 +538,7 @@ bool WorkspaceApplication::running() {
     m_hub.shutdown();
   }
   m_hub.update(m_focused);
-  bool busy = (live ? m_hub.busy() : m_hub.shutdownPending()) || m_thumbnails.clearing() || m_pins.busy();
+  bool busy = (live ? m_hub.busy() : m_hub.shutdownPending()) || m_thumbnails.clearing() || m_pins.pending();
   for (const auto& [id, host] : m_hosts) {
     (void)id;
     busy |= host->surface.modalReplyPending();
@@ -529,10 +570,7 @@ bool WorkspaceApplication::running() {
   // Closed pages go now: their jobs belong to the hub, which already handed them to another page.
   std::vector<luciole::TabId> retired;
   for (auto& [id, page] : m_pages) {
-    const auto tab = m_model.tabFor(id);
-    const bool referenced = tab
-        && std::ranges::contains(m_model.pages(*tab), id)
-        && (m_model.owner(id) || std::ranges::contains(m_model.closed(), *tab));
+    const bool referenced = m_model.owner(id) || std::ranges::contains(m_model.closed(), m_model.tabFor(id));
     const bool mounted = std::ranges::any_of(m_hosts, [id](const auto& item) {
       return std::ranges::contains(item.second->mounted, id);
     });
@@ -657,11 +695,11 @@ void WorkspaceApplication::keyboard(const KeyboardEvent& event) {
     const bool nextTab = luciole::keybindMatches(luciole::KeybindCommand::NextTab, event.sym, event.modifiers);
     const bool previousTab = luciole::keybindMatches(luciole::KeybindCommand::PreviousTab, event.sym, event.modifiers);
     if (nextTab || previousTab) {
-      const auto& tabs = record->second.tabs;
+      const auto& tabs = record->second.activePane().tabs;
       if (tabs.empty()) {
         return;
       }
-      const auto found = std::ranges::find(tabs, record->second.selected);
+      const auto found = std::ranges::find(tabs, record->second.activePane().selected);
       const auto index = found == tabs.end() ? std::size_t{0} : static_cast<std::size_t>(found - tabs.begin());
       select(host.id, tabs[(index + tabs.size() + (previousTab ? -1 : 1)) % tabs.size()]);
       return;
@@ -670,7 +708,7 @@ void WorkspaceApplication::keyboard(const KeyboardEvent& event) {
       if (!luciole::keybindMatches(kSelectTabCommands[index], event.sym, event.modifiers)) {
         continue;
       }
-      const auto& tabs = record->second.tabs;
+      const auto& tabs = record->second.activePane().tabs;
       const auto tab = index + 1 == kSelectTabCommands.size() ? tabs.size() - 1 : index;
       if (!tabs.empty() && tab < tabs.size()) {
         select(host.id, tabs[tab]);
@@ -898,7 +936,7 @@ void WorkspaceApplication::pointer(const PointerEvent& event) {
       && event.button == BTN_LEFT) {
     active.commitInlineRename();
     host->resizing = true;
-    host->resizeStart = window.fraction;
+    host->resizeStart = m_model.visible(window).fraction;
     return;
   }
   // Ordinary presses focus the pane first. Middle-click folder opening chooses tab activation separately.
@@ -1021,6 +1059,11 @@ luciole::WindowId WorkspaceApplication::createNativeWindow(std::unique_ptr<FileC
     );
   });
   host->dispatcher.setFocusChangeCallback([this, raw](InputArea*, InputArea* focused) { focusChanged(*raw, focused); });
+  host->dispatcher.setHoverChangeCallback([this, raw](InputArea*, InputArea*) {
+    for (auto tab : raw->mounted) {
+      m_pages.at(tab)->syncSearchOrder();
+    }
+  });
   const bool choosing = host->chooser != nullptr;
   host->surface.setUseSSD(m_defaults.useSSD);
   if (!host->surface.initialize(
@@ -1040,10 +1083,13 @@ luciole::WindowId WorkspaceApplication::createNativeWindow(std::unique_ptr<FileC
   return id;
 }
 
-luciole::WindowId WorkspaceApplication::browsingWindow() const {
+luciole::WindowId WorkspaceApplication::browsingWindow(bool includeClosing) const {
   luciole::WindowId first = 0;
   for (const auto& [id, host] : m_hosts) {
-    if (host->closed || host->chooser || !host->surface.isRunning() || !m_model.windows().contains(id)) {
+    if (host->closed
+        || host->chooser
+        || (!includeClosing && !host->surface.isRunning())
+        || !m_model.windows().contains(id)) {
       continue;
     }
     if (id == m_focused) {
@@ -1057,23 +1103,22 @@ luciole::WindowId WorkspaceApplication::browsingWindow() const {
 }
 
 luciole::TabId WorkspaceApplication::newTab(
-    luciole::WindowId window, std::optional<luciole::Location> location, PageSource source, luciole::TabId duplicate,
+    luciole::WindowId window, std::optional<luciole::Location> location, PageSource source, luciole::TabId origin,
     bool activate
 ) {
   if (m_pages.size() >= pageLimit) {
     return 0;
   }
-  const auto previous = m_model.windows().at(window).active;
-  const auto id = m_model.addTab(window, activate);
+  const auto previous = origin ? origin : m_model.windows().at(window).active;
+  const auto id = m_model.addTab(window, activate, origin);
   if (!id) {
     return 0;
   }
-  return createPage(window, id, std::move(location), duplicate, previous, source);
+  return createPage(window, id, std::move(location), previous, source);
 }
 
-luciole::TabId WorkspaceApplication::newPane(
-    luciole::WindowId window, std::optional<luciole::Location> location, luciole::TabId duplicate
-) {
+luciole::TabId
+WorkspaceApplication::newPane(luciole::WindowId window, std::optional<luciole::Location> location, PageSource source) {
   if (m_pages.size() >= pageLimit) {
     return 0;
   }
@@ -1082,17 +1127,15 @@ luciole::TabId WorkspaceApplication::newPane(
   if (!id) {
     return 0;
   }
-  return createPage(window, id, std::move(location), duplicate, previous, PageSource::Folder);
+  return createPage(window, id, std::move(location), previous, source);
 }
 
 luciole::TabId WorkspaceApplication::createPage(
-    luciole::WindowId window, luciole::TabId id, std::optional<luciole::Location> location, luciole::TabId duplicate,
-    luciole::TabId previous, PageSource source
+    luciole::WindowId window, luciole::TabId id, std::optional<luciole::Location> location, luciole::TabId previous,
+    PageSource source
 ) {
   auto& host = *m_hosts.at(window);
-  auto settings = duplicate                    ? m_pages.at(duplicate)->options()
-      : previous && m_pages.contains(previous) ? m_pages.at(previous)->options()
-                                               : m_defaults;
+  auto settings = previous ? m_pages.at(previous)->options() : m_defaults;
   // File pickers keep their own layout, apart from the browser's.
   if (host.chooser) {
     settings.sort = settings.chooserSort;
@@ -1123,12 +1166,11 @@ luciole::TabId WorkspaceApplication::createPage(
       const auto* job = m_hub.find(target);
       const auto page = job ? m_hub.owner(*job) : 0;
       const auto window = m_model.owner(page);
-      const auto tab = m_model.tabFor(page);
-      if (!window || !tab || !m_pages.contains(page)) {
+      if (!window || !m_pages.contains(page)) {
         return;
       }
-      select(*window, *tab);
-      (void)m_model.focus(*window, page);
+      select(*window, page);
+      m_model.focus(*window, page);
       m_pages.at(page)->reviewOperation(target, retry);
       m_hosts.at(*window)->surface.requestLayout();
       m_connection.activateSurface(m_hosts.at(*window)->surface.wlSurface());
@@ -1156,19 +1198,13 @@ luciole::TabId WorkspaceApplication::createPage(
         window != m_model.windows().end() && m_pages.at(window->second.active)->sidebarOverlays(x, y)) {
       return std::nullopt;
     }
+    if (const auto tab = tabDestination(host, x, y, id)) {
+      return tab;
+    }
     for (auto other : host.mounted) {
       if (other != id) {
         if (auto target = m_pages.at(other)->foreignTarget(x, y)) {
           return target;
-        }
-      }
-    }
-    for (const auto& [tab, button] : host.buttons) {
-      if (tab != id && host.tabScroll->containsScenePoint(x, y) && button->containsScenePoint(x, y)) {
-        if (auto destination = m_pages.at(m_model.layout(tab)->active)->location()) {
-          float bx = 0, by = 0;
-          Node::absolutePosition(button, bx, by);
-          return std::pair(*destination, LayoutRect{bx, by, button->width(), button->height()});
         }
       }
     }
@@ -1181,11 +1217,20 @@ luciole::TabId WorkspaceApplication::createPage(
   } else {
     page->open(*location);
   }
-  if (duplicate) {
-    page->duplicateFrom(*m_pages.at(duplicate));
+  if (source == PageSource::Duplicate) {
+    page->duplicateFrom(*m_pages.at(previous));
+  }
+  if (!host.chooser) {
+    page->setLocationChangedCallback(
+        [this, id] {
+          if (const auto owner = m_model.owner(id)) {
+            sessionChanged(*owner);
+          }
+        },
+        std::move(location)
+    );
   }
   m_pages.emplace(id, std::move(page));
-  host.labels.clear();
   host.surface.requestLayout();
   return id;
 }
@@ -1221,57 +1266,53 @@ void WorkspaceApplication::execute(
     const std::optional<luciole::Location>& destination
 ) {
   auto& host = *m_hosts.at(window);
-  const auto logical = m_model.tabFor(tab);
-  const auto layout = m_model.layout(tab);
-  const auto source = (logical && *logical == tab && layout) ? layout->active : tab;
-  auto& page = *m_pages.at(source);
-  if (logical
-      && (command == WorkspaceCommand::Duplicate
-          || command == WorkspaceCommand::Split
-          || command == WorkspaceCommand::Swap)) {
-    m_model.select(window, *logical);
-  }
+  auto& page = *m_pages.at(tab);
+  const auto limitError = [&] {
+    page.workspaceError(m_pages.size() >= pageLimit ? i18n::tr("app.limit.pages") : i18n::tr("app.limit.tabs"));
+  };
   switch (command) {
   case WorkspaceCommand::ClosePane:
-    m_model.closePane(window, source);
+    m_model.closePane(window, tab);
     break;
   case WorkspaceCommand::NewTab:
   case WorkspaceCommand::OpenTab:
   case WorkspaceCommand::NewBackgroundTab: {
     const bool activate =
         command == WorkspaceCommand::NewTab || (command == WorkspaceCommand::OpenTab && page.options().switchToNewTab);
-    if (!newTab(window, destination ? destination : page.location(), PageSource::Folder, 0, activate)) {
-      page.workspaceError(i18n::tr("app.limit.tabs"));
+    if (!newTab(window, destination ? destination : page.location(), PageSource::Folder, tab, activate)) {
+      limitError();
     }
     break;
   }
   case WorkspaceCommand::Duplicate: {
-    const auto record = m_model.windows().at(window);
-    const auto cloned = newTab(window, m_pages.at(record.primary)->location(), PageSource::Folder, record.primary);
-    if (cloned && record.secondary) {
-      const auto auxiliary = newPane(window, m_pages.at(*record.secondary)->location(), *record.secondary);
-      m_model.resize(window, record.fraction);
-      if (record.active == record.primary) {
-        m_model.focus(window, cloned);
-      } else if (auxiliary) {
-        m_model.focus(window, auxiliary);
+    const auto source = m_model.layout(tab);
+    if (source.secondary && pageLimit - m_pages.size() < 2) {
+      page.workspaceError(i18n::tr("app.limit.pages"));
+      break;
+    }
+    const auto clone = newTab(window, m_pages.at(source.primary)->location(), PageSource::Duplicate, source.primary);
+    if (!clone) {
+      limitError();
+    } else if (source.secondary) {
+      const auto secondary = m_model.addPane(window);
+      createPage(window, secondary, m_pages.at(source.secondary)->location(), source.secondary, PageSource::Duplicate);
+      m_model.resize(window, source.fraction);
+      if (source.active == source.primary) {
+        m_model.focus(window, clone);
       }
     }
     break;
   }
   case WorkspaceCommand::Close:
-    if (m_model.windows().at(window).tabs.size() == 1) {
-      saveWindows({});
-    }
     m_model.close(tab);
     break;
   case WorkspaceCommand::Reopen:
-    if (m_model.reopen(window)) {
-      for (auto& [pageId, value] : m_pages) {
-        if (m_model.tabFor(pageId) == m_model.windows().at(window).selected) {
-          value->rebind(host.surface, host.dispatcher);
-        }
+    if (m_model.reopen(window, tab)) {
+      for (auto id : m_model.layout(m_model.windows().at(window).active).pages()) {
+        m_pages.at(id)->rebind(host.surface, host.dispatcher);
       }
+    } else if (!m_model.closed().empty()) {
+      page.workspaceError(i18n::tr("app.limit.tabs"));
     }
     break;
   case WorkspaceCommand::NewWindow: {
@@ -1307,14 +1348,14 @@ void WorkspaceApplication::execute(
       destinationWindow = m_defaults.singleWindow ? luciole::WindowId{0} : createNativeWindow();
     } else {
       for (const auto& [id, target] : m_hosts) {
-        if (id > window && !target->closed) {
+        if (id > window && !target->closed && !target->chooser) {
           destinationWindow = id;
           break;
         }
       }
       if (!destinationWindow) {
         for (const auto& [id, target] : m_hosts) {
-          if (id != window && !target->closed) {
+          if (id != window && !target->closed && !target->chooser) {
             destinationWindow = id;
             break;
           }
@@ -1322,26 +1363,19 @@ void WorkspaceApplication::execute(
       }
     }
     if (destinationWindow) {
-      std::vector<luciole::TabId> pages;
-      for (const auto& [pageId, value] : m_pages) {
-        (void)value;
-        if (m_model.tabFor(pageId) == logical) {
-          pages.push_back(pageId);
+      const auto pages = m_model.layout(tab).pages();
+      for (auto id : pages) {
+        if (host.chromeOwner == id) {
+          releaseChrome(host);
         }
+        m_pages.at(id)->hide();
+        m_pages.at(id)->unmount();
+        std::erase(host.mounted, id);
       }
-      releaseChrome(host);
-      for (auto pageId : pages) {
-        m_pages.at(pageId)->hide();
-        m_pages.at(pageId)->unmount();
-        std::erase(host.mounted, pageId);
-      }
-      if (m_model.move(tab, destinationWindow, m_model.windows().at(destinationWindow).tabs.size())) {
-        if (m_model.windows().at(window).tabs.empty()) {
-          saveWindows({});
-        }
+      if (m_model.move(tab, destinationWindow, m_model.windows().at(destinationWindow).activePane().tabs.size())) {
         auto& target = *m_hosts.at(destinationWindow);
-        for (auto pageId : pages) {
-          m_pages.at(pageId)->rebind(target.surface, target.dispatcher);
+        for (auto id : pages) {
+          m_pages.at(id)->rebind(target.surface, target.dispatcher);
         }
         target.surface.requestLayout();
       }
@@ -1349,10 +1383,11 @@ void WorkspaceApplication::execute(
     break;
   }
   case WorkspaceCommand::Split:
-    if (m_model.windows().at(window).secondary) {
+    m_model.select(window, tab);
+    if (m_model.other(window)) {
       m_model.unsplit(window);
-    } else if (!newPane(window, page.location(), source)) {
-      page.workspaceError(i18n::tr("app.limit.pages"));
+    } else if (!newPane(window, page.location(), PageSource::Duplicate)) {
+      limitError();
     }
     break;
   case WorkspaceCommand::SwitchArea:
@@ -1361,15 +1396,15 @@ void WorkspaceApplication::execute(
     }
     break;
   case WorkspaceCommand::Swap:
-    m_model.swap(window);
+    m_model.swapPanes(tab);
     break;
   case WorkspaceCommand::OpenOther:
     if (auto other = m_model.other(window)) {
       if (destination) {
         m_pages.at(*other)->open(*destination);
       }
-    } else {
-      newPane(window, destination ? destination : page.location());
+    } else if (!newPane(window, destination ? destination : page.location())) {
+      limitError();
     }
     break;
   case WorkspaceCommand::CopyOther:
@@ -1379,9 +1414,8 @@ void WorkspaceApplication::execute(
     }
     break;
   }
-  host.labels.clear();
   host.surface.requestLayout();
-  if (m_model.windows().at(window).tabs.empty()) {
+  if (!m_model.windows().at(window).active) {
     host.surface.close();
   }
 }
@@ -1402,85 +1436,122 @@ void WorkspaceApplication::releaseChrome(Host& host) {
 
 std::optional<luciole::SavedWindow> WorkspaceApplication::savedWindow(luciole::WindowId window) const {
   const auto found = m_model.windows().find(window);
-  if (found == m_model.windows().end() || found->second.tabs.empty()) {
+  if (found == m_model.windows().end() || !found->second.active) {
     return std::nullopt;
   }
+  const auto& view = found->second;
   luciole::SavedWindow saved;
-  const auto selected = std::ranges::find(found->second.tabs, found->second.selected);
-  if (selected != found->second.tabs.end()) {
-    saved.activeTab = static_cast<std::size_t>(selected - found->second.tabs.begin());
+  if (view.hasPaneTabs()) {
+    saved.split = luciole::SavedSplit{.firstSecondary = view.panes[0].tabs.size()};
   }
-  for (const auto tab : found->second.tabs) {
-    const auto layout = m_model.layout(tab);
-    if (!layout || !m_pages.contains(layout->primary)) {
-      return std::nullopt;
-    }
-    const auto primary = m_pages.at(layout->primary)->location();
-    if (!primary) {
-      return std::nullopt;
-    }
-    luciole::SavedTab value{.primary = *primary, .secondary = std::nullopt, .activePane = luciole::ActivePane::Primary};
-    if (layout->secondary) {
-      if (!m_pages.contains(*layout->secondary)) {
+  for (const auto& pane : view.panes) {
+    for (const auto tab : pane.tabs) {
+      const auto layout = m_model.layout(tab);
+      const auto& location = m_pages.at(layout.primary)->sessionLocation();
+      if (!location) {
         return std::nullopt;
       }
-      const auto secondary = m_pages.at(*layout->secondary)->location();
-      if (!secondary) {
-        return std::nullopt;
+      if (layout.active == view.active) {
+        saved.activeTab = saved.tabs.size();
+      } else if (tab == pane.selected && saved.split) {
+        saved.split->otherTab = saved.tabs.size();
       }
-      value.secondary = *secondary;
-      value.activePane =
-          layout->active == *layout->secondary ? luciole::ActivePane::Secondary : luciole::ActivePane::Primary;
+      luciole::SavedTab entry{.primary = *location, .secondary = std::nullopt};
+      if (layout.secondary) {
+        entry.secondary = m_pages.at(layout.secondary)->location();
+        if (!entry.secondary) {
+          return std::nullopt;
+        }
+        if (layout.active == layout.secondary) {
+          entry.activePane = luciole::ActivePane::Secondary;
+        }
+      }
+      saved.tabs.push_back(std::move(entry));
     }
-    saved.tabs.push_back(std::move(value));
   }
   return saved;
 }
 
-bool WorkspaceApplication::restoreWindow(luciole::WindowId window, const luciole::SavedWindow& saved) {
-  const auto requiredPages =
-      std::ranges::count_if(saved.tabs, [](const auto& tab) { return tab.secondary.has_value(); });
-  if (saved.tabs.size() > luciole::TabWorkspace::tabLimit - m_model.openTabCount()
-      || saved.tabs.size() + requiredPages > pageLimit - m_pages.size()) {
+bool WorkspaceApplication::restoreLastWindow(luciole::WindowId window) {
+  if (!m_defaults.restoreLastWindow || !m_restoreWindow) {
     return false;
   }
-  std::vector<luciole::TabId> tabs;
-  for (const auto& savedTab : saved.tabs) {
-    const auto tab = newTab(window, savedTab.primary);
-    if (!tab) {
-      break;
-    }
-    tabs.push_back(tab);
-    if (savedTab.secondary) {
-      if (const auto pane = newPane(window, savedTab.secondary)) {
-        (void)m_model.focus(window, savedTab.activePane == luciole::ActivePane::Secondary ? pane : tab);
-      }
-    }
-  }
+  const auto& saved = *m_restoreWindow;
+  const auto tabs = m_model.restore(window, saved, pageLimit - m_pages.size());
   if (tabs.empty()) {
     return false;
   }
-  select(window, tabs[std::min(saved.activeTab, tabs.size() - 1)]);
+  for (std::size_t i = 0; i < tabs.size(); ++i) {
+    const auto& entry = saved.tabs[i];
+    createPage(window, tabs[i].primary, entry.primary, 0, PageSource::Folder);
+    if (tabs[i].secondary) {
+      createPage(window, tabs[i].secondary, entry.secondary, 0, PageSource::Folder);
+    }
+  }
+  // Consume only the in-memory copy so the disk snapshot survives crashes until replaced.
+  m_preserveSaved = false;
+  m_restoreWindow.reset();
   return true;
 }
 
-bool WorkspaceApplication::restoreLastWindow(luciole::WindowId window) {
-  if (!m_defaults.restoreLastWindow || m_savedWindows.empty()) {
-    return false;
+void WorkspaceApplication::sessionChanged(luciole::WindowId window) {
+  if (m_suppressSession || !m_defaults.restoreLastWindow || !window) {
+    return;
   }
-  const auto saved = m_savedWindows.back();
-  if (!restoreWindow(window, saved)) {
-    return false;
+  const auto& host = *m_hosts.at(window);
+  if (host.closed || host.chooser || (m_preserveSaved && !m_model.windows().at(window).active)) {
+    return;
   }
-  saveWindows({});
-  return true;
+  if (m_preserveSaved) {
+    m_preserveSaved = false;
+    m_restoreWindow.reset();
+  }
+  using namespace std::chrono_literals;
+  const auto now = std::chrono::steady_clock::now();
+  if (!m_dirtyWindow) {
+    m_sessionDeadline = now + kSessionMaxDelay;
+  }
+  m_dirtyWindow = window;
+  const auto due = std::min(now + kSessionQuietPeriod, m_sessionDeadline);
+  const auto delay = std::max(0ms, std::chrono::ceil<std::chrono::milliseconds>(due - now));
+  m_sessionTimer.start(delay, [this] {
+    const auto target = std::exchange(m_dirtyWindow, 0);
+    if (m_defaults.restoreLastWindow) {
+      saveWindow(target);
+    }
+  });
 }
 
-void WorkspaceApplication::saveWindows(std::vector<luciole::SavedWindow> windows) {
-  m_savedWindows = windows;
-  if (!m_pins.saveWindows(windows)) {
-    m_pendingWindows = std::move(windows);
+void WorkspaceApplication::saveWindow(luciole::WindowId window) {
+  if (auto saved = savedWindow(window)) {
+    std::vector<luciole::SavedWindow> windows;
+    windows.push_back(std::move(*saved));
+    m_pins.saveWindows(std::move(windows));
   }
+}
+
+void WorkspaceApplication::cancelSessionSave() {
+  m_sessionTimer.stop();
+  m_dirtyWindow = 0;
+}
+
+void WorkspaceApplication::saveFinalSession(luciole::WindowId window) {
+  cancelSessionSave();
+  if (!window || m_preserveSaved) {
+    return;
+  }
+  if (!m_defaults.restoreLastWindow || !m_model.windows().at(window).active) {
+    m_restoreWindow.reset();
+    m_pins.saveWindows({});
+  } else {
+    saveWindow(window);
+  }
+}
+
+void WorkspaceApplication::displayLost() {
+  m_preferences.setChangedCallback({});
+  saveFinalSession(browsingWindow(true));
+  m_pins.finishPendingWrites();
 }
 
 bool WorkspaceApplication::resizeBorderPointer(Host& host, BrowserPage& active, const PointerEvent& event) {
@@ -1556,6 +1627,46 @@ void WorkspaceApplication::buildTabDrag(Host& host) {
   host.root->addChild(std::move(marker));
 }
 
+WorkspaceApplication::TabBar* WorkspaceApplication::barAt(Host& host, float x, float y) {
+  for (auto& bar : host.bars) {
+    if (bar.scroll && bar.scroll->containsScenePoint(x, y)) {
+      return &bar;
+    }
+  }
+  return nullptr;
+}
+
+WorkspaceApplication::TabBar* WorkspaceApplication::dragBar(Host& host) {
+  if (auto* bar = barAt(host, host.pointerX, host.pointerY)) {
+    return bar;
+  }
+  // Beyond the ends of the bar, keep scrolling and reordering in the source pane.
+  for (auto& bar : host.bars) {
+    if (host.pressedTab && bar.closeButtons.contains(*host.pressedTab)) {
+      return &bar;
+    }
+  }
+  return nullptr;
+}
+
+std::optional<std::pair<luciole::Location, LayoutRect>>
+WorkspaceApplication::tabDestination(Host& host, float x, float y, luciole::TabId source) const {
+  const auto* bar = barAt(host, x, y);
+  if (!bar) {
+    return std::nullopt;
+  }
+  for (const auto& [tab, button] : bar->buttons) {
+    if (tab != m_model.tabFor(source) && button->containsScenePoint(x, y) && m_model.owner(tab) == host.id) {
+      if (auto destination = m_pages.at(m_model.layout(tab).active)->location()) {
+        float bx = 0, by = 0;
+        Node::absolutePosition(button, bx, by);
+        return std::pair(*destination, LayoutRect{bx, by, button->width(), button->height()});
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 bool WorkspaceApplication::tabDragPointer(Host& host, const PointerEvent& event, float x, float y) {
   if (!host.pressedTab) {
     return false;
@@ -1571,6 +1682,7 @@ bool WorkspaceApplication::tabDragPointer(Host& host, const PointerEvent& event,
   if (event.type != PointerEvent::Type::Button || event.pressed || event.button != BTN_LEFT) {
     return false;
   }
+  const auto* target = dragBar(host);
   const auto tab = *std::exchange(host.pressedTab, std::nullopt);
   host.tabEdgeScroll.stop();
   if (!std::exchange(host.tabDrag, false)) {
@@ -1579,9 +1691,8 @@ bool WorkspaceApplication::tabDragPointer(Host& host, const PointerEvent& event,
   }
   if (tabDetaches(host, y)) {
     defer(host.id, tab, WorkspaceCommand::Detach);
-  } else {
-    m_model.move(tab, host.id, tabDropIndex(host, tab, x));
-    host.labels.clear();
+  } else if (target && m_model.owner(tab) == host.id) {
+    m_model.move(tab, host.id, tabDropIndex(*target, tab, x), target->selected);
   }
   host.surface.requestLayout();
   return true;
@@ -1589,38 +1700,35 @@ bool WorkspaceApplication::tabDragPointer(Host& host, const PointerEvent& event,
 
 bool WorkspaceApplication::tabDetaches(const Host& host, float y) const {
   // Single Window has no detach, and detaching a lone tab would only reopen its window.
-  return !m_defaults.singleWindow && m_model.windows().at(host.id).tabs.size() > 1 && y > kTabDetachY;
+  const float threshold = host.paneTabs ? host.pressY - host.grabY + kTabStripHeight : kTabDetachY;
+  return !m_defaults.singleWindow && m_model.windows().at(host.id).tabCount() > 1 && y > threshold;
 }
 
-float WorkspaceApplication::tabEdgeScrollSpeed(const Host& host) const {
-  if (!host.tabScroll || !host.tabScroll->scrollable()) {
+float WorkspaceApplication::tabEdgeScrollSpeed(Host& host) const {
+  auto* bar = dragBar(host);
+  if (!bar
+      || !bar->scroll->scrollable()
+      || (host.pressedTab && !host.tabDrag)
+      || (host.tabDrag && (!host.pressedTab || tabDetaches(host, host.pointerY)))) {
     return 0.0F;
   }
-  if (host.tabDrag) {
-    if (!host.pressedTab || tabDetaches(host, host.pointerY)) {
-      return 0.0F;
-    }
-  } else if (
-      host.pressedTab || !host.tabScroll->visible() || !host.tabScroll->containsScenePoint(host.pointerX, host.pointerY)
-  ) {
-    return 0.0F;
-  }
+  const auto* scroll = bar->scroll;
   float left = 0.0F;
   float top = 0.0F;
-  Node::absolutePosition(host.tabScroll, left, top);
-  const float right = left + host.tabScroll->width();
-  const float edgeZone = host.tabDrag ? kTabEdgeZone : std::min(kTabEdgeZone, host.tabScroll->width() * 0.35F);
+  Node::absolutePosition(scroll, left, top);
+  const float right = left + scroll->width();
+  const float edgeZone = host.tabDrag ? kTabEdgeZone : std::min(kTabEdgeZone, scroll->width() * 0.35F);
   if (edgeZone <= 0.0F) {
     return 0.0F;
   }
-  const float offset = host.tabScroll->scrollOffset();
+  const float offset = scroll->scrollOffset();
   // Faster the nearer the pointer is to the end, and at full speed past it. Nothing once the bar is at that end,
   // so the timer stops instead of relaying out the window with nothing to scroll.
   if (host.pointerX < left + edgeZone) {
     return offset <= 0.0F ? 0.0F : -kTabEdgeStep * std::clamp((left + edgeZone - host.pointerX) / edgeZone, 0.0F, 1.0F);
   }
   if (host.pointerX > right - edgeZone) {
-    return offset >= host.tabScroll->maxScrollOffset()
+    return offset >= scroll->maxScrollOffset()
         ? 0.0F
         : kTabEdgeStep * std::clamp((host.pointerX - right + edgeZone) / edgeZone, 0.0F, 1.0F);
   }
@@ -1642,7 +1750,7 @@ void WorkspaceApplication::updateTabEdgeScroll(Host& host) {
       host.tabHoverDirection = 0;
       return;
     }
-    auto* scroll = host.tabScroll;
+    auto* scroll = dragBar(host)->scroll;
     scroll->requestScrollToOffset(std::clamp(scroll->scrollOffset() + speed, 0.0F, scroll->maxScrollOffset()));
     host.surface.requestLayout();
   });
@@ -1688,17 +1796,16 @@ void WorkspaceApplication::cancelTabHoverScroll(Host& host) {
 }
 
 bool WorkspaceApplication::stripPointer(Host& host, const PointerEvent& event, float x, float y) {
-  if (!host.strip || !host.strip->visible() || !host.strip->containsScenePoint(x, y)) {
+  auto* bar = barAt(host, x, y);
+  const bool inTitle = host.strip && host.strip->visible() && host.strip->containsScenePoint(x, y);
+  if (!inTitle && !bar) {
     return false;
   }
   host.pointerPage = 0;
   if (event.type == PointerEvent::Type::Button && event.pressed) {
     cancelTabHoverScroll(host);
   }
-  if (event.type == PointerEvent::Type::Axis
-      && host.tabScroll
-      && host.tabScroll->scrollable()
-      && host.tabScroll->containsScenePoint(x, y)) {
+  if (event.type == PointerEvent::Type::Axis && bar && bar->scroll->scrollable()) {
     cancelTabHoverScroll(host);
     if (event.axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
       auto horizontal = event;
@@ -1710,15 +1817,17 @@ bool WorkspaceApplication::stripPointer(Host& host, const PointerEvent& event, f
   if (event.type == PointerEvent::Type::Enter || event.type == PointerEvent::Type::Motion) {
     updateTabHoverScroll(host);
   }
-  for (const auto& [tab, button] : host.buttons) {
-    if (host.tabScroll
-        && host.tabScroll->containsScenePoint(x, y)
-        && button->containsScenePoint(x, y)
-        && (event.button == BTN_MIDDLE
-            || !host.closeButtons.at(tab).first->visible()
-            || !host.closeButtons.at(tab).first->containsScenePoint(x, y))
-        && event.type == PointerEvent::Type::Button
-        && event.pressed) {
+  bool child = bar && bar->newTabButton->containsScenePoint(x, y);
+  if (bar && event.type == PointerEvent::Type::Button && event.pressed) {
+    for (const auto& [tab, button] : bar->buttons) {
+      if (!button->containsScenePoint(x, y)) {
+        continue;
+      }
+      child = true;
+      const auto* close = bar->closeButtons.at(tab).first;
+      if (event.button != BTN_MIDDLE && close->visible() && close->containsScenePoint(x, y)) {
+        break;
+      }
       if (event.button == BTN_MIDDLE) {
         defer(host.id, tab, WorkspaceCommand::Close);
         return true;
@@ -1740,29 +1849,12 @@ bool WorkspaceApplication::stripPointer(Host& host, const PointerEvent& event, f
       }
     }
   }
-  // With the tabs hidden the scroll view is too, and the whole strip outside the window controls is title bar.
-  const Node* titlebarArea = host.tabsHidden ? static_cast<const Node*>(host.strip) : host.tabScroll;
-  if (event.type == PointerEvent::Type::Button
+  if (inTitle
+      && event.type == PointerEvent::Type::Button
       && event.pressed
-      && (event.button == BTN_LEFT || event.button == BTN_RIGHT)
-      && titlebarArea != nullptr
-      && (titlebarArea->containsScenePoint(x, y)
-          || (host.stripLead->visible() && host.stripLead->containsScenePoint(x, y)))) {
-    bool child = false;
-    if (host.tabsHidden) {
-      // The window controls sit in their own row; the gaps between them stay title bar.
-      for (const auto& node : host.stripActions->children()) {
-        child |= node->visible() && node->containsScenePoint(x, y);
-      }
-    } else {
-      child = host.newTabButton && host.newTabButton->containsScenePoint(x, y);
-      for (const auto& [tab, button] : host.buttons) {
-        (void)tab;
-        float bx = 0.0F;
-        float by = 0.0F;
-        Node::absolutePosition(button, bx, by);
-        child |= x >= bx && x <= bx + button->width();
-      }
+      && (event.button == BTN_LEFT || event.button == BTN_RIGHT)) {
+    for (const auto& node : host.stripActions->children()) {
+      child |= node->visible() && node->containsScenePoint(x, y);
     }
     // The empty strip works as a title bar, as browsers' tab strips do: double-click toggles maximized and a right
     // click opens the compositor's window menu. A compositor that decorates the window may still draw no title bar.
@@ -1784,10 +1876,10 @@ bool WorkspaceApplication::stripPointer(Host& host, const PointerEvent& event, f
   return true;
 }
 
-std::size_t WorkspaceApplication::tabDropIndex(const Host& host, luciole::TabId tab, float x) {
+std::size_t WorkspaceApplication::tabDropIndex(const TabBar& bar, luciole::TabId tab, float x) {
   // The dragged tab leaves its place first, so only the other tabs count.
   std::size_t index = 0;
-  for (const auto& [id, button] : host.buttons) {
+  for (const auto& [id, button] : bar.buttons) {
     float bx = 0, by = 0;
     Node::absolutePosition(button, bx, by);
     if (id != tab && x > bx + button->width() * 0.5F) {
@@ -1800,19 +1892,21 @@ std::size_t WorkspaceApplication::tabDropIndex(const Host& host, luciole::TabId 
 void WorkspaceApplication::layoutTabDrag(Host& host, Renderer& renderer) const {
   const auto dragged = host.pressedTab && host.tabDrag ? host.pressedTab : std::nullopt;
   Button* source = nullptr;
-  for (const auto& [id, button] : host.buttons) {
-    button->setOpacity(id == dragged ? kDraggedTabOpacity : 1.0F);
-    if (id == dragged) {
-      source = button;
+  for (const auto& bar : host.bars) {
+    for (const auto& [id, button] : bar.buttons) {
+      button->setOpacity(id == dragged ? kDraggedTabOpacity : 1.0F);
+      if (id == dragged) {
+        source = button;
+        host.tabGhostLabel->setText(m_pages.at(m_model.layout(id).active)->title());
+      }
     }
   }
   host.tabGhost->setVisible(source != nullptr);
   host.tabDropMarker->setVisible(false);
-  if (source == nullptr) {
+  const auto* target = dragBar(host);
+  if (!source || !target) {
     return;
   }
-  const auto label = std::ranges::find(host.labels, *dragged, &std::pair<luciole::TabId, std::string>::first);
-  host.tabGhostLabel->setText(label != host.labels.end() ? label->second : std::string{});
   const float width = source->width(), height = source->height();
   const auto surfaceWidth = static_cast<float>(host.surface.width());
   const auto surfaceHeight = static_cast<float>(host.surface.height());
@@ -1827,10 +1921,10 @@ void WorkspaceApplication::layoutTabDrag(Host& host, Renderer& renderer) const {
     return;
   }
   // The marker sits in the gap before the tab the dragged one would land in front of.
-  const auto index = tabDropIndex(host, *dragged, host.pointerX);
+  const auto index = tabDropIndex(*target, *dragged, host.pointerX);
   std::size_t position = 0;
   float markerX = -1;
-  for (const auto& [id, button] : host.buttons) {
+  for (const auto& [id, button] : target->buttons) {
     if (id == dragged) {
       continue;
     }
@@ -1844,14 +1938,17 @@ void WorkspaceApplication::layoutTabDrag(Host& host, Renderer& renderer) const {
     ++position;
   }
   const auto current = static_cast<std::size_t>(
-      std::ranges::find(host.buttons, *dragged, &std::pair<luciole::TabId, Button*>::first) - host.buttons.begin()
+      std::ranges::find(target->buttons, *dragged, &std::pair<luciole::TabId, Button*>::first) - target->buttons.begin()
   );
   // Dropping there would leave the tab where it is.
-  if (markerX < 0 || index == current) {
+  if (markerX < 0 || (current < target->buttons.size() && index == current)) {
     return;
   }
+  float left = 0, top = 0;
+  Node::absolutePosition(target->scroll, left, top);
+  markerX = std::clamp(markerX, left, left + target->scroll->width());
   host.tabDropMarker->setVisible(true);
-  host.tabDropMarker->arrange(renderer, {markerX - 1.5F, 0.0F, 3.0F, kTabStripHeight});
+  host.tabDropMarker->arrange(renderer, {markerX - 1.5F, top, 3.0F, kTabStripHeight});
 }
 
 void WorkspaceApplication::tabMenu(Host& host, luciole::TabId tab, float x, float y) {
@@ -1892,7 +1989,7 @@ void WorkspaceApplication::tabMenu(Host& host, luciole::TabId tab, float x, floa
                                   WorkspaceCommand::Reopen, WorkspaceCommand::Split,     WorkspaceCommand::Swap,
                                   WorkspaceCommand::Detach, WorkspaceCommand::MoveWindow};
         if (id >= 0 && static_cast<std::size_t>(id) < commands.size()) {
-          defer(window, tab, commands[static_cast<std::size_t>(id)]);
+          defer(window, m_model.layout(tab).active, commands[static_cast<std::size_t>(id)]);
         }
       },
       x, y
@@ -1900,7 +1997,6 @@ void WorkspaceApplication::tabMenu(Host& host, luciole::TabId tab, float x, floa
 }
 
 Button::ButtonPalette WorkspaceApplication::closeTabPalette(ColorRole foreground) {
-  // Palette roles only: the selected tab sits on Primary, others on the strip's SurfaceContainerLow chrome.
   const bool selected = foreground == ColorRole::OnPrimary;
   const auto background =
       colorSpecFromRole(selected ? ColorRole::PrimaryContainer : ColorRole::SurfaceContainerHighest);
@@ -1914,62 +2010,45 @@ Button::ButtonPalette WorkspaceApplication::closeTabPalette(ColorRole foreground
   return palette;
 }
 
-void WorkspaceApplication::rebuildStrip(Host& host, const luciole::TabWindow& window) {
+void WorkspaceApplication::rebuildBar(Host& host, TabBar& bar, const luciole::TabPane& pane) {
   std::vector<std::pair<luciole::TabId, std::string>> labels;
-  labels.reserve(window.tabs.size());
-  for (auto id : window.tabs) {
-    labels.emplace_back(id, m_pages.at(m_model.layout(id)->active)->title());
+  if (!host.chooser && (pane.tabs.size() > 1 || (pane.selected && m_defaults.alwaysShowTabBar))) {
+    for (auto id : pane.tabs) {
+      labels.emplace_back(id, m_pages.at(m_model.layout(id).active)->title());
+    }
   }
-  const bool decorated = !host.surface.serverDecorated() && !host.surface.fullscreen();
-  // Client-side window controls keep the strip when tabs are hidden.
-  const bool tabsHidden = host.chooser || (labels.size() <= 1 && !m_defaults.alwaysShowTabBar);
-  const bool stripVisible = !tabsHidden || decorated;
-  if (host.strip
-      && labels == host.labels
-      && decorated == host.decorated
-      && stripVisible == host.stripVisible
-      && tabsHidden == host.tabsHidden
-      && m_defaults.centerTabs == host.centerTabs) {
+  if (!host.refreshStrip && labels == bar.labels) {
     return;
   }
-  host.decorated = decorated;
-  host.stripVisible = stripVisible;
-  host.tabsHidden = tabsHidden;
-  host.centerTabs = m_defaults.centerTabs;
-  const float scrollOffset = host.tabScroll ? host.tabScroll->scrollOffset() : 0.0F;
-  // Only a press held on the strip is lost with it; presses held in the panes survive the rebuild.
-  if (host.dispatcher.pointerCaptured() && !host.pointerPage) {
-    host.dispatcher.cancelPointerCapture();
+  const float scrollOffset = bar.scroll ? bar.scroll->scrollOffset() : 0.0F;
+  if (bar.scroll) {
+    if (host.dispatcher.pointerCaptured() && !host.pointerPage) {
+      host.dispatcher.cancelPointerCapture();
+    }
+    cancelTabHoverScroll(host);
+    auto removed = host.root->removeChild(bar.scroll);
   }
-  cancelTabHoverScroll(host);
-  if (host.strip) {
-    auto removed = host.root->removeChild(host.strip);
+  bar = {};
+  if (labels.empty()) {
+    return;
   }
-  host.buttons.clear();
-  host.closeButtons.clear();
-  host.revealedTab = 0;
-  host.labels = std::move(labels);
+  bar.labels = std::move(labels);
   auto scroll = ui::scrollView(
-      {.out = &host.tabScroll,
+      {.out = &bar.scroll,
        .orientation = ScrollOrientation::Horizontal,
        .scrollbarVisible = false,
        .viewportPaddingH = 0.0F,
        .viewportPaddingV = 0.0F,
        .fillWidth = true,
        .fillHeight = true,
-       .flexGrow = 1}
+       .participatesInLayout = false}
   );
-  scroll->setVisible(!host.tabsHidden);
+  scroll->setZIndex(host.paneTabs ? 20 : 51);
   auto tabs = ui::row({.align = FlexAlign::Center, .gap = Style::spaceXs, .height = kTabStripHeight});
   scroll->content()->setDirection(FlexDirection::Horizontal);
-  scroll->content()->setJustify(host.centerTabs ? FlexJustify::Center : FlexJustify::Start);
+  scroll->content()->setJustify(m_defaults.centerTabs ? FlexJustify::Center : FlexJustify::Start);
   const auto windowId = host.id;
-  auto tabPalette = Button::defaultPalette(ButtonVariant::Ghost);
-  tabPalette.hover.bg = colorSpecFromRole(ColorRole::SurfaceContainerHigh);
-  tabPalette.hover.label = colorSpecFromRole(ColorRole::OnSurface);
-  tabPalette.pressed.bg = colorSpecFromRole(ColorRole::SurfaceContainerHighest);
-  tabPalette.pressed.label = colorSpecFromRole(ColorRole::OnSurface);
-  for (const auto& [id, label] : host.labels) {
+  for (const auto& [id, label] : bar.labels) {
     Button* button = nullptr;
     auto tab = ui::button(
         {.out = &button,
@@ -1977,7 +2056,7 @@ void WorkspaceApplication::rebuildStrip(Host& host, const luciole::TabWindow& wi
          .controlHeight = Style::controlHeightSm,
          .contentAlign = ButtonContentAlign::Start,
          .variant = ButtonVariant::Ghost,
-         .customPalette = tabPalette,
+         .customPalette = tabPalette(false),
          .minWidth = 96.0F,
          .maxWidth = 200.0F,
          .paddingV = 0.0F,
@@ -1994,9 +2073,9 @@ void WorkspaceApplication::rebuildStrip(Host& host, const luciole::TabWindow& wi
                button.label()->setTextAlign(TextAlign::Center);
              }}
     );
-    host.buttons.emplace_back(id, button);
+    bar.buttons.emplace_back(id, button);
     Button* close = nullptr;
-    const auto foreground = id == window.selected ? ColorRole::OnPrimary : ColorRole::OnSurface;
+    const auto foreground = id == pane.selected ? ColorRole::OnPrimary : ColorRole::OnSurface;
     tab->addChild(
         ui::button(
             {.out = &close,
@@ -2015,24 +2094,47 @@ void WorkspaceApplication::rebuildStrip(Host& host, const luciole::TabWindow& wi
              .configure = [](Button& button) { button.setZIndex(2); }}
         )
     );
-    host.closeButtons.emplace(id, std::pair(close, foreground));
+    bar.closeButtons.emplace(id, std::pair(close, foreground));
     tabs->addChild(std::move(tab));
   }
   tabs->addChild(
       ui::button(
-          {.out = &host.newTabButton,
+          {.out = &bar.newTabButton,
            .glyph = "plus",
            .glyphSize = Style::baseGlyphSize,
            .controlHeight = Style::controlHeightSm,
            .variant = ButtonVariant::Ghost,
            .tooltip = luciole::shortcutTooltip(i18n::tr("app.tab.new-tooltip"), luciole::KeybindCommand::NewTab),
-           .onClick = [this, windowId] {
-             defer(windowId, m_model.windows().at(windowId).active, WorkspaceCommand::NewTab);
+           .onClick = [this, windowId, &bar] {
+             defer(windowId, m_model.layout(bar.selected).active, WorkspaceCommand::NewTab);
            }}
       )
   );
   scroll->content()->addChild(std::move(tabs));
   scroll->requestScrollToOffset(scrollOffset);
+  host.root->addChild(std::move(scroll));
+}
+
+void WorkspaceApplication::rebuildStrip(Host& host, const luciole::TabWindow& window) {
+  const bool paneTabs = window.hasPaneTabs() && !m_pages.at(window.active)->overlay();
+  const bool decorated = !host.surface.serverDecorated() && !host.surface.fullscreen();
+  host.refreshStrip |= paneTabs != host.paneTabs || decorated != host.decorated;
+  host.paneTabs = paneTabs;
+  host.decorated = decorated;
+  const luciole::TabPane emptyPane;
+  rebuildBar(host, host.bars[0], paneTabs ? window.panes[0] : window.activePane());
+  rebuildBar(host, host.bars[1], paneTabs ? window.panes[1] : emptyPane);
+  host.stripVisible = decorated || (!paneTabs && host.bars[0].scroll);
+  if (host.strip && !host.refreshStrip) {
+    host.strip->setVisible(host.stripVisible);
+    host.splitButton->setVisible(paneTabs || host.bars[0].scroll);
+    return;
+  }
+  host.refreshStrip = false;
+  if (host.strip) {
+    auto removed = host.root->removeChild(host.strip);
+  }
+  const auto windowId = host.id;
   auto actions = ui::row(
       {.out = &host.stripActions, .align = FlexAlign::Center, .gap = Style::spaceXs},
       ui::button(
@@ -2040,7 +2142,7 @@ void WorkspaceApplication::rebuildStrip(Host& host, const luciole::TabWindow& wi
            .glyph = "layout-columns",
            .glyphSize = Style::baseGlyphSize,
            .controlHeight = Style::controlHeightSm,
-           .selected = window.secondary.has_value(),
+           .selected = m_model.other(host.id).has_value(),
            .variant = ButtonVariant::Ghost,
            .tooltip = luciole::shortcutTooltip(i18n::tr("app.toolbar.split-view"), luciole::KeybindCommand::SplitView),
            .onClick = [this, windowId] {
@@ -2048,7 +2150,7 @@ void WorkspaceApplication::rebuildStrip(Host& host, const luciole::TabWindow& wi
            }}
       )
   );
-  if (!host.surface.serverDecorated() && !host.surface.fullscreen()) {
+  if (decorated) {
     actions->addChild(
         ui::button(
             {.glyph = "minus",
@@ -2083,23 +2185,68 @@ void WorkspaceApplication::rebuildStrip(Host& host, const luciole::TabWindow& wi
   auto strip = ui::row(
       {.out = &host.strip,
        .align = FlexAlign::Center,
-       .gap = Style::spaceXs,
        .paddingH = kWorkspaceInset,
        .height = kTabStripHeight,
        .participatesInLayout = false},
-      ui::box(
-          {.out = &host.stripLead,
-           .fill = clearColorSpec(),
-           .visible = !host.tabsHidden && host.centerTabs,
-           .participatesInLayout = !host.tabsHidden && host.centerTabs}
-      ),
-      std::move(scroll), std::move(actions)
+      std::move(actions)
   );
-  host.splitButton->setVisible(!host.tabsHidden);
-  strip->setJustify(host.tabsHidden ? FlexJustify::End : FlexJustify::Start);
+  host.splitButton->setVisible(paneTabs || host.bars[0].scroll);
+  strip->setJustify(FlexJustify::End);
   strip->setVisible(host.stripVisible);
   strip->setZIndex(50);
   host.root->addChild(std::move(strip));
+}
+
+void WorkspaceApplication::layoutBars(Host& host, Renderer& renderer, const luciole::TabWindow& window) const {
+  const auto width = static_cast<float>(host.surface.width());
+  host.strip->arrange(renderer, {0, 0, width, kTabStripHeight});
+  const bool dragging = std::ranges::any_of(host.mounted, [this](auto tab) { return m_pages.at(tab)->dragging(); });
+  for (std::size_t i = 0; i < host.bars.size(); ++i) {
+    auto& bar = host.bars[i];
+    if (!bar.scroll) {
+      continue;
+    }
+    const auto& pane = host.paneTabs ? window.panes[i] : window.activePane();
+    LayoutRect bounds{};
+    if (host.paneTabs) {
+      bounds = m_pages.at(pane.selected)->paneTabBounds();
+    } else {
+      const auto actions = host.stripActions->width();
+      const auto room = width - 2 * kWorkspaceInset - Style::spaceXs - actions;
+      // Mirror the trailing buttons while the tabs fit centered, then give them the spare room.
+      const float lead = m_defaults.centerTabs
+          ? std::clamp(room - bar.scroll->content()->measure(renderer, {}).width, 0.0F, actions + Style::spaceXs)
+          : 0.0F;
+      bounds = {kWorkspaceInset + lead, 0, room - lead, kTabStripHeight};
+    }
+    for (const auto& [tab, button] : bar.buttons) {
+      const bool selected = tab == pane.selected
+          || (dragging
+              && bar.scroll->containsScenePoint(host.pointerX, host.pointerY)
+              && button->containsScenePoint(host.pointerX, host.pointerY));
+      button->setSelected(selected);
+      auto& [close, role] = bar.closeButtons.at(tab);
+      const bool inactive = tab == pane.selected && tab != window.activePane().selected;
+      const auto foreground = inactive ? ColorRole::OnPrimaryContainer
+          : selected                   ? ColorRole::OnPrimary
+                                       : ColorRole::OnSurface;
+      if (foreground != role) {
+        button->setCustomPalette(tabPalette(inactive));
+        close->setCustomPalette(closeTabPalette(foreground));
+        role = foreground;
+      }
+      button->setMaxWidth(std::min(200.0F, bounds.width));
+      if (tab == pane.selected && (bar.selected != tab || bar.revealedWidth != bounds.width)) {
+        const bool includePlus = tab == pane.tabs.back()
+            && button->measure(renderer, {}).width + Style::spaceXs + Style::controlHeightSm <= bounds.width;
+        bar.scroll->requestScrollIntoView(includePlus ? bar.newTabButton : button);
+        bar.selected = tab;
+        bar.revealedWidth = bounds.width;
+      }
+    }
+    bar.scroll->arrange(renderer, bounds);
+  }
+  layoutTabDrag(host, renderer);
 }
 
 void WorkspaceApplication::syncWindowTitle(Host& host) {
@@ -2220,7 +2367,8 @@ void WorkspaceApplication::prepare(Host& host, bool layout) {
     divider->setOnKeyDown([this, &host](const InputArea::KeyData& key) {
       if (KeySymbol::isLeft(key.sym) || KeySymbol::isRight(key.sym)) {
         m_model.resize(
-            host.id, m_model.windows().at(host.id).fraction + (KeySymbol::isLeft(key.sym) ? -0.025F : 0.025F)
+            host.id,
+            m_model.visible(m_model.windows().at(host.id)).fraction + (KeySymbol::isLeft(key.sym) ? -0.025F : 0.025F)
         );
       } else if (key.sym == XKB_KEY_Home) {
         m_model.resize(host.id, 0.5F);
@@ -2304,11 +2452,9 @@ void WorkspaceApplication::prepare(Host& host, bool layout) {
   rebuildStrip(host, window);
   syncWindowTitle(host);
   const float stripHeight = host.stripVisible ? kTabStripHeight : 0.0F;
-  host.splitButton->setSelected(window.secondary.has_value());
-  std::vector<luciole::TabId> visible{window.primary};
-  if (window.secondary && !active.overlay()) {
-    visible.push_back(*window.secondary);
-  }
+  const auto current = m_model.visible(window);
+  host.splitButton->setSelected(current.secondary != 0);
+  auto visible = current.pages();
   if (active.overlay()) {
     visible = {window.active};
   }
@@ -2328,35 +2474,9 @@ void WorkspaceApplication::prepare(Host& host, bool layout) {
     page.root()->setZIndex(tab == window.active ? 10 : 0);
   }
   syncHostVisibility(host);
-  const bool dragging = std::ranges::any_of(host.mounted, [this](auto tab) { return m_pages.at(tab)->dragging(); });
-  for (const auto& [tab, button] : host.buttons) {
-    const bool selected =
-        tab == window.selected || (dragging && button->containsScenePoint(host.pointerX, host.pointerY));
-    button->setSelected(selected);
-    auto& [close, role] = host.closeButtons.at(tab);
-    const auto foreground = selected ? ColorRole::OnPrimary : ColorRole::OnSurface;
-    if (foreground != role) {
-      close->setCustomPalette(closeTabPalette(foreground));
-      role = foreground;
-    }
-    if (tab == window.selected && (host.revealedTab != tab || host.revealedTabWidth != host.surface.width())) {
-      host.tabScroll->requestScrollIntoView(tab == window.tabs.back() ? host.newTabButton : button);
-      host.revealedTab = tab;
-      host.revealedTabWidth = host.surface.width();
-    }
-  }
   auto& renderer = host.surface.renderTarget().renderer();
   const auto width = static_cast<float>(host.surface.width()), height = static_cast<float>(host.surface.height());
   host.root->arrange(renderer, {0, 0, width, height});
-  // The leading spacer mirrors the trailing buttons while the tabs fit centered, then shrinks to give them its room.
-  const float actionsWidth = host.stripActions->measure(renderer, {}).width;
-  const float tabRoom = width
-      - 2.0F * (kWorkspaceInset + Style::spaceXs)
-      - actionsWidth
-      - host.tabScroll->content()->measure(renderer, {}).width;
-  host.stripLead->setSize(std::clamp(tabRoom, 0.0F, actionsWidth), Style::controlHeightSm);
-  host.strip->arrange(renderer, {0, 0, width, kTabStripHeight});
-  layoutTabDrag(host, renderer);
   const float footer = host.chooser ? kChooserFooterHeight : 0.0F;
   if (host.chooserFooter) {
     host.chooser->sync();
@@ -2370,6 +2490,7 @@ void WorkspaceApplication::prepare(Host& host, bool layout) {
     host.previewDivider->setVisible(false);
     active.setPreviewBounds(std::nullopt);
     active.prepare({0, stripHeight, width, height - stripHeight - footer}, true, false);
+    layoutBars(host, renderer, window);
     syncTooltip(host);
     return;
   }
@@ -2412,7 +2533,7 @@ void WorkspaceApplication::prepare(Host& host, bool layout) {
   const float content = std::max(1.0F, right - left - previewWidth);
   host.browsingBounds = {left, top, content, bodyHeight};
   const float minimumPane = std::min(kMinimumPaneWidth, content * 0.5F);
-  const float first = split ? std::clamp(content * window.fraction, minimumPane, content - minimumPane) : content;
+  const float first = split ? std::clamp(content * current.fraction, minimumPane, content - minimumPane) : content;
   host.divider->setVisible(split);
   host.divider->arrange(renderer, {left + first - 3, top, 6, bodyHeight});
   auto* splitLine = host.divider->children().front().get();
@@ -2428,8 +2549,11 @@ void WorkspaceApplication::prepare(Host& host, bool layout) {
       const float radius = workspaceRadius();
       host.activePaneBar->arrange(renderer, {bounds.x + radius, top, std::max(0.0F, bounds.width - radius * 2), 2});
     }
-    m_pages.at(tab)->prepare(bounds, tab == window.active, index == 0 && left > 0);
+    m_pages.at(tab)->prepare(
+        bounds, tab == window.active, index == 0 && left > 0, host.paneTabs && host.bars[index].scroll
+    );
   }
+  layoutBars(host, renderer, window);
   active.layoutNavigation(renderer);
   syncTooltip(host);
   host.dialogBackdrop->setVisible(std::ranges::any_of(host.mounted, [this](auto tab) {

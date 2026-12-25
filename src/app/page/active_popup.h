@@ -30,6 +30,7 @@ public:
     Applications,
     TransferConflict,
     ArchivePassword,
+    ArchiveLinks,
     Mount,
     DriveRemoval,
     RunProgram,

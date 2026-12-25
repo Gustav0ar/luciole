@@ -1,4 +1,5 @@
 #include "browser/places.h"
+#include "core/timer_manager.h"
 #include "event_loop/glib_poll_source.h"
 #include "fs/drive_monitor.h"
 #include "fs/gio_interop.h"
@@ -797,6 +798,87 @@ namespace {
     g_signal_emit_by_name(activeMonitor, "volume-changed", bravo.get());
     TEST_CHECK(drives.drives().back().key == "volume:/dev/sdb1");
   }
+
+  void testLocalUsageQuery() {
+    using namespace luciole;
+    const std::vector<MountedFilesystem> mounted{
+        {.path = "/mnt/disk", .source = "/dev/sdb1", .type = "ext4"},
+        {.path = "/mnt/idle", .source = "systemd-1", .type = "autofs"},
+        {.path = "/mnt/idle", .source = "/dev/sdc1", .type = "ext4"},
+        {.path = "/mnt/phone", .source = "ifuse", .type = "fuse.ifuse"},
+    };
+    const auto queried = [&](Location root, DriveKind kind) {
+      Drive drive;
+      drive.root = std::move(root);
+      drive.kind = kind;
+      return localUsageQuery(drive, mounted);
+    };
+    TEST_CHECK(queried(Location::fromPath("/mnt/disk"), DriveKind::Local));
+    TEST_CHECK(queried(Location::fromPath("/mnt/disk"), DriveKind::Removable));
+    TEST_CHECK(!queried(Location::fromPath("/mnt/disk"), DriveKind::Network));
+    TEST_CHECK(!queried(Location::fromPath("/mnt/idle"), DriveKind::Local));
+    TEST_CHECK(!queried(Location::fromPath("/mnt/phone"), DriveKind::Removable));
+    TEST_CHECK(!queried(Location::fromUri("mtp://usb-001/"), DriveKind::Removable));
+    TEST_CHECK(!localUsageQuery({}, mounted));
+  }
+
+  // A drive mounted without rebuilding the sidebar has no usage until something queries it again.
+  void testDriveUsageRefresh(const Fixture& fixture) {
+    luciole::PinService pins(fixture.root / "usage-state.toml", fixture.root / "bookmarks", {});
+    pins.reload();
+    waitPins(pins);
+    currentVolumes.clear();
+    currentMounts.clear();
+    luciole::DriveMonitor drives;
+    drives.start();
+
+    std::vector<luciole::GioPtr<GVolume>> volumes;
+    const auto attach = [&](const char* id, const char* folder) {
+      const auto uri = luciole::Location::fromPath((fixture.root / folder).native()).uri();
+      volumes.push_back(makeVolume({.name = id, .id = id, .volumeClass = "device", .mountUri = uri.c_str()}));
+      currentVolumes.push_back(volumes.back().get());
+      g_signal_emit_by_name(activeMonitor, "volume-added", volumes.back().get());
+      const auto key = drives.drives().back().key;
+      TEST_CHECK(drives.find(key)->root && !drives.find(key)->usage);
+      return key;
+    };
+    const auto waitUsage = [&](const std::string& key) {
+      waitUntil([&] {
+        TimerManager::instance().tick();
+        return drives.find(key)->usage.has_value();
+      });
+    };
+
+    // A refresh asked for while the drive's query runs must not be lost: that query answers for the old mount here.
+    const auto moved = attach("moved", "mnt-local");
+    drives.refreshUsage();
+    setVolumeMount(
+        volumes.back().get(), luciole::Location::fromPath((fixture.root / "mnt-iso").native()).uri().c_str()
+    );
+    g_signal_emit_by_name(activeMonitor, "volume-changed", volumes.back().get());
+    TEST_CHECK(!drives.find(moved)->usage);
+    drives.refreshUsage();
+    waitUsage(moved);
+
+    {
+      luciole::PlacesSidebar sidebar(pins, drives, std::chrono::hours(1));
+      (void)sidebarLabels(sidebar);
+      const auto shown = attach("shown", "mnt-local");
+      sidebar.setPollingActive(true);
+      waitUsage(shown);
+      const auto changed = attach("changed", "mnt-iso");
+      sidebar.notifyLocationsChanged({}, true);
+      waitUsage(changed);
+    }
+
+    luciole::PlacesSidebar sidebar(pins, drives, std::chrono::milliseconds(1));
+    (void)sidebarLabels(sidebar);
+    sidebar.setPollingActive(true);
+    waitUsage(attach("polled", "mnt-sd"));
+    TEST_CHECK(TimerManager::instance().pollTimeoutMs() >= 0);
+    sidebar.setPollingActive(false);
+    TEST_CHECK(TimerManager::instance().pollTimeoutMs() < 0);
+  }
 } // namespace
 
 int main() {
@@ -808,7 +890,9 @@ int main() {
     testClassifyDrive();
     const Fixture fixture;
     testMergeRemovableMounts();
+    testLocalUsageQuery();
     testSectionsHotplugAndTree(fixture);
+    testDriveUsageRefresh(fixture);
     std::println("PlacesSidebar sections tests passed");
   } catch (const std::exception& error) {
     std::println(stderr, "PlacesSidebar sections test failed: {}", error.what());

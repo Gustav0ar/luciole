@@ -29,6 +29,7 @@
 #include "app/page/sidebar_controller.h"
 #include "app/page/status_bar_controller.h"
 #include "app/page/submenu_controller.h"
+#include "app/page/text_menu_controller.h"
 #include "app/page/transfer_controller.h"
 #include "app/page/trash_controller.h"
 #include "app/window_move_gesture.h"
@@ -150,12 +151,15 @@ public:
 
   luciole::BrowserSettings options() const;
   std::optional<luciole::Location> location() const;
+  const std::optional<luciole::Location>& sessionLocation() const;
+  void setLocationChangedCallback(std::function<void()> callback, std::optional<luciole::Location> requested);
   std::string title() const;
   std::optional<luciole::FileTooltipTarget> fileTooltipAt(float x, float y) const;
   void preferencesChanged(const std::string& error);
   // Per-folder views were loaded, switched on or off, or changed in any page: apply the current folder's again.
   void folderViewsChanged() { m_folderView.apply(); }
   void placesChanged();
+  void drivesChanged();
   void driveUsageChanged();
   void clipboardChanged();
   void clearExternalDrop();
@@ -168,6 +172,7 @@ public:
   bool owns(const Node* node) const;
   // The window dispatcher's focus moved to `focused`.
   void focusChanged(InputArea* focused);
+  void syncSearchOrder(bool pointerInput = false);
   void windowFocusChanged(bool entered);
   void windowVisibilityChanged(bool visible);
   bool completeLocationOnTab(std::uint32_t modifiers);
@@ -205,7 +210,8 @@ public:
   // Moves the page to another window: its surface and that window's input dispatcher.
   void rebind(luciole::WindowSurface& surface, InputDispatcher& dispatcher);
   // `roundCorner`: this pane starts the content plane beside the sidebar and rounds its top-left corner.
-  void prepare(LayoutRect bounds, bool active, bool roundCorner);
+  void prepare(LayoutRect bounds, bool active, bool roundCorner, bool showTabs = false);
+  LayoutRect paneTabBounds() const;
   void deactivate();
   void hide();
   void mount(Node& host);
@@ -415,6 +421,7 @@ private:
   luciole::WindowSurface& surface() override;
   InputDispatcher& dispatcher() override;
   void focusFileList() override;
+  void reportLocation();
 
   WaylandConnection& m_connection;
   RenderContext& m_renderer;
@@ -424,6 +431,9 @@ private:
   InputDispatcher* m_dispatcher;
   luciole::BrowserController m_browser;
   luciole::MillerColumns m_miller;
+  std::optional<luciole::Location> m_reportedLocation;
+  bool m_launchPending = false;
+  std::function<void()> m_locationChanged;
   MillerView* m_millerView = nullptr;
   VirtualGridView* m_regularList = nullptr;
   bool m_millerFocusPending = false;
@@ -462,6 +472,7 @@ private:
   bool m_revealProperties = false;
   float m_pointerX = 0;
   float m_pointerY = 0;
+  std::optional<luciole::EntryId> m_searchPointerEntry;
   std::uint32_t m_popupSerial = 0;
   Flex* m_filePane = nullptr;
   OperationHub& m_hub;
@@ -480,6 +491,7 @@ private:
   BatchRenameController m_batchRename{*this};
   luciole::TemplateCatalog m_templates;
   SubmenuController m_submenus{*this, m_connection, m_renderer, m_animations};
+  TextMenuController m_textMenu{*this, m_connection, m_renderer, m_animations};
   ProgramController m_programs{*this, m_submenus, m_connection};
   CreateController m_createController{*this, m_templates, m_submenus};
   MountController m_mountController{*this};
@@ -517,7 +529,7 @@ private:
                               m_dragDrop};
   DragDropController m_dragDrop{*this,   m_connection, m_pins,    m_transferController, m_thumbnails,
                                 m_icons, m_miller,     m_sidebar, m_locationBar};
-  ArchiveController m_archiveController{*this, m_launcher, m_icons, m_connection, m_dragDrop};
+  ArchiveController m_archiveController{*this, m_launcher, m_icons, m_connection, m_dragDrop, m_preferences};
   FileKeyboardController m_fileKeys{*this, m_textInput, m_miller, m_menuController, m_locationBar, m_statusBar};
   StatusBarController m_statusBar{*this, m_animations, m_pins, m_settingsController, m_fileKeys};
   std::size_t m_gridZoom = 1;

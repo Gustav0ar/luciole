@@ -137,84 +137,78 @@ namespace luciole::archive_work {
     }
     return join(components);
   }
-  std::string linkTarget(const std::string& path, const std::string& target, const Work& work) {
-    if (target.empty() || absolute(target) || target.contains('\\')) {
-      throwFileError(FileErrorKind::InvalidArgument, i18n::tr("archive.link.escapes-folder"));
+  std::string linkWarning(
+      const std::string& path, const std::string& target, const std::map<std::string, std::string>& links, Work& work
+  ) {
+    const auto external = [](const std::string& text) { return absolute(text) || text.contains('\\'); };
+    if (target.empty()) {
+      throwFileError(FileErrorKind::InvalidArgument, i18n::tr("archive.path.missing"));
+    }
+    if (external(target)) {
+      return i18n::tr("archive.link.escapes-folder");
     }
     auto resolved = parts(path);
     resolved.pop_back();
-    for (std::size_t start = 0; start < target.size();) {
-      const auto end = target.find('/', start);
-      const auto component = target.substr(start, end == std::string::npos ? end : end - start);
-      if (component == "..") {
+    std::deque<std::string> remaining;
+    const auto append = [&](const std::string& text) {
+      std::vector<std::string> tokens;
+      for (std::size_t start = 0; start < text.size();) {
+        const auto end = text.find('/', start);
+        auto token = text.substr(start, end == std::string::npos ? end : end - start);
+        if (!token.empty() && token != ".") {
+          tokens.push_back(std::move(token));
+        }
+        if (end == std::string::npos) {
+          break;
+        }
+        start = end + 1;
+      }
+      for (const auto& token : std::views::reverse(tokens)) {
+        remaining.push_front(token);
+      }
+    };
+    append(target);
+    // Check the literal path too. Its depth must not depend on another
+    // selected link expanding into extra directories.
+    auto depth = resolved.size();
+    for (const auto& token : remaining) {
+      if (token == "..") {
+        if (depth == 0) {
+          return i18n::tr("archive.link.escapes-folder");
+        }
+        --depth;
+      } else {
+        ++depth;
+      }
+    }
+    unsigned hops = 0;
+    while (!remaining.empty()) {
+      work.check();
+      auto token = std::move(remaining.front());
+      remaining.pop_front();
+      if (token == "..") {
         if (resolved.empty()) {
-          throwFileError(FileErrorKind::InvalidArgument, i18n::tr("archive.link.escapes-folder"));
+          return hops ? i18n::tr("archive.link.escapes-via-link") : i18n::tr("archive.link.escapes-folder");
         }
         resolved.pop_back();
-      } else if (!component.empty() && component != ".") {
-        resolved.push_back(component);
+        continue;
       }
-      if (end == std::string::npos) {
-        break;
+      resolved.push_back(std::move(token));
+      if (resolved.size() > work.limits.maxDepth) {
+        throwFileError(FileErrorKind::Unsupported, i18n::tr("archive.link.too-deep"));
       }
-      start = end + 1;
-    }
-    if (resolved.size() > work.limits.maxDepth) {
-      throwFileError(FileErrorKind::Unsupported, i18n::tr("archive.link.too-deep"));
-    }
-    return join(resolved);
-  }
-  void validateLinks(const std::map<std::string, std::string>& links, Work& work) {
-    for (const auto& [path, target] : links) {
-      auto resolved = parts(path);
-      resolved.pop_back();
-      std::deque<std::string> remaining;
-      const auto append = [&](const std::string& text) {
-        if (absolute(text) || text.contains('\\')) {
-          throwFileError(FileErrorKind::InvalidArgument, i18n::tr("archive.link.escapes-folder"));
+      if (const auto found = links.find(join(resolved)); found != links.end()) {
+        if (++hops > 40) {
+          return i18n::tr("archive.link.cyclic");
         }
-        std::vector<std::string> tokens;
-        for (std::size_t start = 0; start < text.size();) {
-          const auto end = text.find('/', start);
-          auto token = text.substr(start, end == std::string::npos ? end : end - start);
-          if (!token.empty() && token != ".") {
-            tokens.push_back(std::move(token));
-          }
-          if (end == std::string::npos) {
-            break;
-          }
-          start = end + 1;
+        resolved.pop_back();
+        if (external(found->second)) {
+          return i18n::tr("archive.link.escapes-via-link");
         }
-        for (const auto& token : std::views::reverse(tokens)) {
-          remaining.push_front(token);
-        }
-      };
-      append(target);
-      unsigned hops = 0;
-      while (!remaining.empty()) {
-        work.check();
-        auto token = std::move(remaining.front());
-        remaining.pop_front();
-        if (token == "..") {
-          if (resolved.empty()) {
-            throwFileError(FileErrorKind::InvalidArgument, i18n::tr("archive.link.escapes-via-link"));
-          }
-          resolved.pop_back();
-          continue;
-        }
-        resolved.push_back(std::move(token));
-        if (resolved.size() > work.limits.maxDepth) {
-          throwFileError(FileErrorKind::Unsupported, i18n::tr("archive.link.too-deep"));
-        }
-        if (const auto found = links.find(join(resolved)); found != links.end()) {
-          if (++hops > 40) {
-            throwFileError(FileErrorKind::InvalidArgument, i18n::tr("archive.link.cyclic"));
-          }
-          resolved.pop_back();
-          append(found->second);
-        }
+        append(found->second);
       }
     }
+    return {};
   }
   std::string leaf(const std::string& path) {
     const auto slash = path.rfind('/');
@@ -240,19 +234,21 @@ namespace luciole::archive_work {
     const Fd parent = opened(::open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     return {path.parent_path().native(), name};
   }
-  [[noreturn]] void archiveError(struct archive* value, Work& work) {
+  [[noreturn]] void archiveError(struct archive* value, Work& work, bool reading) {
     if (work.failure) {
       std::rethrow_exception(work.failure);
     }
-    throwFileError(
-        FileErrorKind::Other,
-        archive_error_string(value) ? std::string(archive_error_string(value))
-                                    : i18n::tr("archive.error.backend-failed")
-    );
+    if (const char* message = archive_error_string(value)) {
+      throwFileError(FileErrorKind::Other, message);
+    }
+    if (reading) {
+      throwFileError(FileErrorKind::InvalidArgument, i18n::tr("archive.error.damaged"));
+    }
+    throwFileError(FileErrorKind::Other, i18n::tr("archive.error.backend-failed"));
   }
-  void requireArchive(int status, struct archive* value, Work& work) {
+  void requireArchive(int status, struct archive* value, Work& work, bool reading) {
     if (status != ARCHIVE_OK) {
-      archiveError(value, work);
+      archiveError(value, work, reading);
     }
   }
 } // namespace luciole::archive_work

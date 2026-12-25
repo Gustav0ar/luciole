@@ -12,9 +12,18 @@
 #include <string_view>
 
 namespace luciole {
-  enum class ArchiveFormat { Zip, Tar, TarGzip, TarBzip2, TarZstd, TarXz, SevenZip };
   enum class ArchiveEntryKind { File, Directory, Symlink, Hardlink };
-  enum class ArchivePhase { Idle, Reading, Compressing, Extracting, Transferring, Cleaning, WaitingPassword };
+  enum class ArchivePhase {
+    Idle,
+    Reading,
+    Compressing,
+    Extracting,
+    Transferring,
+    Cleaning,
+    WaitingPassword,
+    WaitingLinks
+  };
+  enum class ArchiveLinkChoice { Skip, Restore };
   struct ArchiveLease;
   struct ArchiveBatch;
   struct ArchiveMember {
@@ -37,6 +46,7 @@ namespace luciole {
     FileIconSource icon{};
     std::string type;
     bool encrypted = false;
+    bool linkNeedsReview = false;
     // Sparse file data extents; ordinary files use size for storage estimates.
     std::optional<std::uint64_t> dataBytes = std::nullopt;
     std::optional<std::uint64_t> modifiedSeconds = std::nullopt;
@@ -69,6 +79,12 @@ namespace luciole {
   bool archiveCompressionLevelAvailable(ArchiveFormat format);
   std::optional<std::string>
   archivePasswordProblem(std::string_view password, ArchiveFormat format = ArchiveFormat::Zip);
+  struct ArchiveLinkRequest {
+    std::uint64_t id;
+    std::shared_ptr<const ArchiveCatalog> catalog;
+    // Indexes of the selected links that need confirmation, in member path order.
+    std::vector<std::size_t> links;
+  };
   struct ArchivePasswordRequest {
     std::uint64_t id;
     Location source;
@@ -128,6 +144,8 @@ namespace luciole {
     const std::vector<TransferResult>& results() const;
     std::optional<TransferConflict> conflict() const;
     bool resolve(std::uint64_t id, TransferConflictChoice choice);
+    std::shared_ptr<const ArchiveLinkRequest> linkRequest() const;
+    bool resolveLinks(std::uint64_t id, ArchiveLinkChoice choice);
     std::optional<ArchivePasswordRequest> passwordRequest() const;
     bool providePassword(std::uint64_t id, std::string password);
     void setChangedCallback(std::function<void()> callback);

@@ -44,9 +44,11 @@ namespace luciole {
   // terminal removals can use the captured facts; surviving hard links require an observed revision.
   struct stat statUnlinked(int parent, int pinned, const struct stat& before);
 
-  // Atomic renameat2 operations. Return 0, or -1 with the kernel's errno, including when the flag is unsupported.
-  // Never emulate an unsupported flag with a sequence of ordinary renames: that is not atomic.
+  // Rename that never replaces an existing name. Return 0, or -1 with errno (EEXIST when the name is taken).
+  // Mounts that refuse RENAME_NOREPLACE (NTFS-3G, NFS, many FUSE drivers) get an equivalent: the new name is claimed
+  // with an exclusive placeholder, which fails on any existing name, and the item is renamed over it.
   int renameNoReplace(int fromDir, const char* from, int toDir, const char* to);
+  // Atomic RENAME_EXCHANGE; -1 with the kernel's errno when unsupported, never emulated.
   int renameExchange(int fromDir, const char* from, int toDir, const char* to);
 
   // Raises the soft open-file limit to the hard limit at startup. The 1024 default exists for select(), which

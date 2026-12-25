@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <expected>
 #include <filesystem>
 #include <functional>
@@ -23,11 +24,15 @@ namespace luciole {
   using AtomicTransform =
       std::function<std::expected<std::optional<std::string>, std::string>(const std::optional<std::string>&)>;
 
+  inline constexpr std::chrono::milliseconds kAtomicFileLockTimeout{150};
+
   // For private, application-owned local files. Serializes cooperating writers with a persistent advisory lock
   // under $XDG_RUNTIME_DIR/luciole/locks (beside the file without a runtime directory). Call outside Render, on an
   // I/O worker.
-  [[nodiscard]] AtomicWriteResult
-  updateTextFileAtomic(const std::filesystem::path& path, const AtomicTransform& transform);
+  [[nodiscard]] AtomicWriteResult updateTextFileAtomic(
+      const std::filesystem::path& path, const AtomicTransform& transform,
+      std::chrono::milliseconds lockTimeout = kAtomicFileLockTimeout
+  );
 
   // No creation or chmod during reads; missing files/parents return nullopt.
   // Owned regular files only, without symlinks or hard links. Read-only is OK.

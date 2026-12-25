@@ -484,7 +484,7 @@ std::shared_ptr<luciole::OperationHistory::Publication> luciole::OperationHistor
       m_state->bind(*source.parent());
     }
     m_state->bind(*destination.parent());
-    // A conflict or linked copy can discard this staging proof. Charge only the published tree.
+    // A conflict can discard this staging proof. Charge only the published tree.
     auto remaining = m_state->budget.entries;
     auto proof = nativeProof(parent, name, remaining, 0, m_state->token, recursive);
     // Keep revision facts without holding an open descriptor to the file payload.

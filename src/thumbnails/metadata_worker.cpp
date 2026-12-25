@@ -2,6 +2,7 @@
 #include "imaging/image_limits.h"
 #include "imaging/svg_rasterizer.h"
 #include "render/core/image_orientation.h"
+#include "thumbnails/metadata_probe.h"
 #include "thumbnails/preview_metadata.h"
 
 #include <algorithm>
@@ -14,7 +15,7 @@
 #include <unistd.h>
 
 namespace {
-  luciole::MetadataFields imageInfo(std::span<const std::uint8_t> bytes, std::string_view mime) {
+  nlohmann::json imageInfo(std::span<const std::uint8_t> bytes, std::string_view mime) {
     int width = 0, height = 0;
     std::string format;
     if (mime == "image/svg+xml" || mime == "image/svg+xml-compressed") {
@@ -78,7 +79,19 @@ namespace {
     if (mime == "image/svg+xml-compressed") {
       fields.push_back({"properties.image.compression", "Gzip", false}); // check-i18n:ignore-line
     }
-    return fields;
+    auto rows = nlohmann::json::array();
+    for (const auto& field : fields) {
+      rows.push_back({{"label", field.label}, {"value", field.value}, {"preview", field.preview}});
+    }
+    // The preview shows the rows; list view's columns read the numbers.
+    nlohmann::json output{{"fields", std::move(rows)}, {"width", width}, {"height", height}};
+    if (orientation != ImageOrientation::Normal) {
+      output["orientation"] = static_cast<int>(orientation);
+    }
+    if (const auto date = luciole::readPhotoDate(bytes)) {
+      output["photo-date"] = *date;
+    }
+    return output;
   }
 } // namespace
 
@@ -111,13 +124,9 @@ int luciole::runPreviewMetadataWorker(std::span<const std::string_view> args) {
       }
       offset += static_cast<std::size_t>(read);
     }
-    const auto fields = imageInfo(bytes, args[0]);
-    if (fields.empty()) {
+    const auto output = imageInfo(bytes, args[0]);
+    if (output.empty()) {
       return 1;
-    }
-    nlohmann::json output = nlohmann::json::array();
-    for (const auto& field : fields) {
-      output.push_back({{"label", field.label}, {"value", field.value}, {"preview", field.preview}});
     }
     const auto text = output.dump();
     offset = 0;

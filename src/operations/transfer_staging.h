@@ -17,7 +17,7 @@
 #include <vector>
 
 // Staged publication of transfer items: each item is copied into a private folder
-// beside its destination, verified, and only then published. Merges recurse
+// beside its destination, verified, and only then renamed into place. Merges recurse
 // into per-child commits.
 namespace luciole {
   class CopyEffect;
@@ -83,8 +83,6 @@ namespace luciole::transfer {
     std::function<void()> onRenameFallback;
     bool allowMerge = true;
     OperationHistory* operationHistory = nullptr;
-    std::optional<OperationHistory> linkedCopyHistory;
-    std::size_t linkedCopies = 0;
     std::optional<Location> exactTarget;
     std::size_t mergedItems = 0;
     // Owned by flushMoves(); nodes outlive the job's final flush.

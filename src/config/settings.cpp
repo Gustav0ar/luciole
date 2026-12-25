@@ -44,6 +44,20 @@ namespace {
   constexpr auto kDropActions = std::to_array<Named<luciole::DropAction>>(
       {{luciole::DropAction::Menu, "menu"}, {luciole::DropAction::Copy, "copy"}, {luciole::DropAction::Move, "move"}}
   );
+  constexpr auto kArchiveFormats = std::to_array<Named<luciole::ArchiveFormat>>(
+      {{luciole::ArchiveFormat::Zip, "zip"},
+       {luciole::ArchiveFormat::Tar, "tar"},
+       {luciole::ArchiveFormat::TarGzip, "tar_gzip"},
+       {luciole::ArchiveFormat::TarBzip2, "tar_bzip2"},
+       {luciole::ArchiveFormat::TarZstd, "tar_zstd"},
+       {luciole::ArchiveFormat::TarXz, "tar_xz"},
+       {luciole::ArchiveFormat::SevenZip, "seven_zip"}}
+  );
+  constexpr auto kArchiveCompressionLevels = std::to_array<Named<luciole::ArchiveCompressionLevel>>(
+      {{luciole::ArchiveCompressionLevel::Fast, "fast"},
+       {luciole::ArchiveCompressionLevel::Balanced, "balanced"},
+       {luciole::ArchiveCompressionLevel::Maximum, "maximum"}}
+  );
   constexpr auto kSortFields = std::to_array<Named<luciole::SortField>>(
       {{luciole::SortField::Name, "name"},
        {luciole::SortField::Size, "size"},
@@ -55,7 +69,25 @@ namespace {
        {luciole::SortField::Group, "group"},
        {luciole::SortField::Permissions, "permissions"},
        {luciole::SortField::Location, "location"},
-       {luciole::SortField::Items, "items"}}
+       {luciole::SortField::Items, "items"},
+       {luciole::SortField::Dimensions, "dimensions"},
+       {luciole::SortField::Duration, "duration"},
+       {luciole::SortField::BitRate, "bit_rate"},
+       {luciole::SortField::AudioCodec, "audio_codec"},
+       {luciole::SortField::VideoCodec, "video_codec"},
+       {luciole::SortField::DatePhotographed, "date_photographed"},
+       {luciole::SortField::Width, "width"},
+       {luciole::SortField::Height, "height"},
+       {luciole::SortField::Orientation, "orientation"},
+       {luciole::SortField::Album, "album"},
+       {luciole::SortField::Artist, "artist"},
+       {luciole::SortField::Genre, "genre"},
+       {luciole::SortField::ReleaseYear, "release_year"},
+       {luciole::SortField::Track, "track"},
+       {luciole::SortField::AspectRatio, "aspect_ratio"},
+       {luciole::SortField::ColorSpace, "color_space"},
+       {luciole::SortField::FrameRate, "frame_rate"},
+       {luciole::SortField::PixelFormat, "pixel_format"}}
   );
   constexpr auto kGroupings = std::to_array<Named<luciole::Grouping>>(
       {{luciole::Grouping::None, "none"}, {luciole::Grouping::Type, "type"}, {luciole::Grouping::Modified, "modified"}}
@@ -372,6 +404,11 @@ namespace {
           [](S& s) -> auto& { return s.singleClickLocationEdit; }
       ),
       describe(P::BrowseArchives, "browse_archives", [](S& s) -> auto& { return s.browseArchives; }),
+      describe(P::ArchiveFormat, "archive_format", [](S& s) -> auto& { return s.archiveFormat; }, {kArchiveFormats}),
+      describe(
+          P::ArchiveCompressionLevel, "archive_compression_level",
+          [](S& s) -> auto& { return s.archiveCompressionLevel; }, {kArchiveCompressionLevels}
+      ),
       describe(
           P::ConfirmPermanentDeletion, "confirm_permanent_deletion",
           [](S& s) -> auto& { return s.confirmPermanentDeletion; }
@@ -381,6 +418,7 @@ namespace {
           P::ShowPermanentDeletion, "show_permanent_deletion", [](S& s) -> auto& { return s.showPermanentDeletion; }
       ),
       describe(P::SwitchToNewTab, "switch_to_new_tab", [](S& s) -> auto& { return s.switchToNewTab; }),
+      describe(P::TabsPerPane, "tabs_per_pane", [](S& s) -> auto& { return s.tabsPerPane; }),
       describe(P::RestoreLastWindow, "restore_last_window", [](S& s) -> auto& { return s.restoreLastWindow; }),
       describe(P::SingleWindow, "single_window", [](S& s) -> auto& { return s.singleWindow; }),
       describe(P::ShowHidden, "show_hidden", [](S& s) -> auto& { return s.showHidden; }),
@@ -445,6 +483,11 @@ namespace {
       ),
       describe(P::ShowEmblems, "show_emblems", [](S& s) -> auto& { return s.presentation.showEmblems; }),
       describe(P::SelectionGutters, "selection_gutters", [](S& s) -> auto& { return s.presentation.selectionGutters; }),
+      describe(P::ShowFileTooltips, "show_file_tooltips", [](S& s) -> auto& { return s.showFileTooltips; }),
+      describe(
+          P::ThumbnailCheckerboard, "thumbnail_checkerboard",
+          [](S& s) -> auto& { return s.presentation.thumbnailCheckerboard; }
+      ),
       describe(
           P::SidebarWidth, "sidebar_width", [](S& s) -> auto& { return s.sidebarWidth; },
           {between<luciole::kMinSidebarWidth, luciole::kMaxSidebarWidth>,
@@ -514,6 +557,35 @@ namespace {
       ),
       describe(P::ShowLocationColumn, "show_location_column", [](S& s) -> auto& { return s.columns.location; }),
       describe(P::ShowItemsColumn, "show_items_column", [](S& s) -> auto& { return s.columns.items; }),
+      describe(P::ShowDimensionsColumn, "show_dimensions_column", [](S& s) -> auto& { return s.columns.dimensions; }),
+      describe(P::ShowDurationColumn, "show_duration_column", [](S& s) -> auto& { return s.columns.duration; }),
+      describe(P::ShowBitRateColumn, "show_bit_rate_column", [](S& s) -> auto& { return s.columns.bitRate; }),
+      describe(P::ShowAudioCodecColumn, "show_audio_codec_column", [](S& s) -> auto& { return s.columns.audioCodec; }),
+      describe(P::ShowVideoCodecColumn, "show_video_codec_column", [](S& s) -> auto& { return s.columns.videoCodec; }),
+      describe(
+          P::ShowDatePhotographedColumn, "show_date_photographed_column",
+          [](S& s) -> auto& { return s.columns.datePhotographed; }
+      ),
+      describe(P::ShowWidthColumn, "show_width_column", [](S& s) -> auto& { return s.columns.width; }),
+      describe(P::ShowHeightColumn, "show_height_column", [](S& s) -> auto& { return s.columns.height; }),
+      describe(
+          P::ShowOrientationColumn, "show_orientation_column", [](S& s) -> auto& { return s.columns.orientation; }
+      ),
+      describe(P::ShowAlbumColumn, "show_album_column", [](S& s) -> auto& { return s.columns.album; }),
+      describe(P::ShowArtistColumn, "show_artist_column", [](S& s) -> auto& { return s.columns.artist; }),
+      describe(P::ShowGenreColumn, "show_genre_column", [](S& s) -> auto& { return s.columns.genre; }),
+      describe(
+          P::ShowReleaseYearColumn, "show_release_year_column", [](S& s) -> auto& { return s.columns.releaseYear; }
+      ),
+      describe(P::ShowTrackColumn, "show_track_column", [](S& s) -> auto& { return s.columns.track; }),
+      describe(
+          P::ShowAspectRatioColumn, "show_aspect_ratio_column", [](S& s) -> auto& { return s.columns.aspectRatio; }
+      ),
+      describe(P::ShowColorSpaceColumn, "show_color_space_column", [](S& s) -> auto& { return s.columns.colorSpace; }),
+      describe(P::ShowFrameRateColumn, "show_frame_rate_column", [](S& s) -> auto& { return s.columns.frameRate; }),
+      describe(
+          P::ShowPixelFormatColumn, "show_pixel_format_column", [](S& s) -> auto& { return s.columns.pixelFormat; }
+      ),
       describe(P::ColumnOrder, "column_order", [](S& s) -> auto& { return s.columnOrder; }),
       describe(
           P::NameColumnWidth, luciole::kDetailsColumnWidthKeys[0], [](S& s) -> auto& { return s.columnWidths[0]; },
@@ -558,6 +630,89 @@ namespace {
       describe(
           P::ItemsColumnWidth, luciole::kDetailsColumnWidthKeys[10], [](S& s) -> auto& { return s.columnWidths[10]; },
           {columnWidth<10>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::DimensionsColumnWidth, luciole::kDetailsColumnWidthKeys[11],
+          [](S& s) -> auto& { return s.columnWidths[11]; },
+          {columnWidth<11>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::DurationColumnWidth, luciole::kDetailsColumnWidthKeys[12],
+          [](S& s) -> auto& { return s.columnWidths[12]; },
+          {columnWidth<12>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::BitRateColumnWidth, luciole::kDetailsColumnWidthKeys[13], [](S& s) -> auto& { return s.columnWidths[13]; },
+          {columnWidth<13>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::AudioCodecColumnWidth, luciole::kDetailsColumnWidthKeys[14],
+          [](S& s) -> auto& { return s.columnWidths[14]; },
+          {columnWidth<14>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::VideoCodecColumnWidth, luciole::kDetailsColumnWidthKeys[15],
+          [](S& s) -> auto& { return s.columnWidths[15]; },
+          {columnWidth<15>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::DatePhotographedColumnWidth, luciole::kDetailsColumnWidthKeys[16],
+          [](S& s) -> auto& { return s.columnWidths[16]; },
+          {columnWidth<16>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::WidthColumnWidth, luciole::kDetailsColumnWidthKeys[17], [](S& s) -> auto& { return s.columnWidths[17]; },
+          {columnWidth<17>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::HeightColumnWidth, luciole::kDetailsColumnWidthKeys[18], [](S& s) -> auto& { return s.columnWidths[18]; },
+          {columnWidth<18>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::OrientationColumnWidth, luciole::kDetailsColumnWidthKeys[19],
+          [](S& s) -> auto& { return s.columnWidths[19]; },
+          {columnWidth<19>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::AlbumColumnWidth, luciole::kDetailsColumnWidthKeys[20], [](S& s) -> auto& { return s.columnWidths[20]; },
+          {columnWidth<20>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::ArtistColumnWidth, luciole::kDetailsColumnWidthKeys[21], [](S& s) -> auto& { return s.columnWidths[21]; },
+          {columnWidth<21>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::GenreColumnWidth, luciole::kDetailsColumnWidthKeys[22], [](S& s) -> auto& { return s.columnWidths[22]; },
+          {columnWidth<22>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::ReleaseYearColumnWidth, luciole::kDetailsColumnWidthKeys[23],
+          [](S& s) -> auto& { return s.columnWidths[23]; },
+          {columnWidth<23>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::TrackColumnWidth, luciole::kDetailsColumnWidthKeys[24], [](S& s) -> auto& { return s.columnWidths[24]; },
+          {columnWidth<24>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::AspectRatioColumnWidth, luciole::kDetailsColumnWidthKeys[25],
+          [](S& s) -> auto& { return s.columnWidths[25]; },
+          {columnWidth<25>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::ColorSpaceColumnWidth, luciole::kDetailsColumnWidthKeys[26],
+          [](S& s) -> auto& { return s.columnWidths[26]; },
+          {columnWidth<26>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::FrameRateColumnWidth, luciole::kDetailsColumnWidthKeys[27],
+          [](S& s) -> auto& { return s.columnWidths[27]; },
+          {columnWidth<27>, "expected an integer width from 64 to 2048"}
+      ),
+      describe(
+          P::PixelFormatColumnWidth, luciole::kDetailsColumnWidthKeys[28],
+          [](S& s) -> auto& { return s.columnWidths[28]; },
+          {columnWidth<28>, "expected an integer width from 64 to 2048"}
       ),
       describe(
           P::ThumbnailPolicy, "thumbnail_policy", [](S& s) -> auto& { return s.thumbnails.policy; },
@@ -823,6 +978,9 @@ template double& luciole::preferenceValue(BrowserSettings&, PreferenceKey<double
 template luciole::ActivationMode& luciole::preferenceValue(BrowserSettings&, PreferenceKey<ActivationMode>);
 template luciole::TypingMode& luciole::preferenceValue(BrowserSettings&, PreferenceKey<TypingMode>);
 template luciole::DropAction& luciole::preferenceValue(BrowserSettings&, PreferenceKey<DropAction>);
+template luciole::ArchiveFormat& luciole::preferenceValue(BrowserSettings&, PreferenceKey<ArchiveFormat>);
+template luciole::ArchiveCompressionLevel&
+luciole::preferenceValue(BrowserSettings&, PreferenceKey<ArchiveCompressionLevel>);
 template luciole::SortField& luciole::preferenceValue(BrowserSettings&, PreferenceKey<SortField>);
 template luciole::Grouping& luciole::preferenceValue(BrowserSettings&, PreferenceKey<Grouping>);
 template luciole::ViewMode& luciole::preferenceValue(BrowserSettings&, PreferenceKey<ViewMode>);
@@ -842,6 +1000,9 @@ template const double& luciole::preferenceValue(const BrowserSettings&, Preferen
 template const luciole::ActivationMode& luciole::preferenceValue(const BrowserSettings&, PreferenceKey<ActivationMode>);
 template const luciole::TypingMode& luciole::preferenceValue(const BrowserSettings&, PreferenceKey<TypingMode>);
 template const luciole::DropAction& luciole::preferenceValue(const BrowserSettings&, PreferenceKey<DropAction>);
+template const luciole::ArchiveFormat& luciole::preferenceValue(const BrowserSettings&, PreferenceKey<ArchiveFormat>);
+template const luciole::ArchiveCompressionLevel&
+luciole::preferenceValue(const BrowserSettings&, PreferenceKey<ArchiveCompressionLevel>);
 template const luciole::SortField& luciole::preferenceValue(const BrowserSettings&, PreferenceKey<SortField>);
 template const luciole::Grouping& luciole::preferenceValue(const BrowserSettings&, PreferenceKey<Grouping>);
 template const luciole::ViewMode& luciole::preferenceValue(const BrowserSettings&, PreferenceKey<ViewMode>);

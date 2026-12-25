@@ -176,7 +176,9 @@ namespace {
     FileFilter zip{{{.kind = Kind::Glob, .pattern = "*.zip"}}};
     FileFilter txt{{{.kind = Kind::Glob, .pattern = "*.txt"}}};
     FileFilter mimePlain{{{.kind = Kind::MimeType, .pattern = "text/plain"}}};
-    std::vector<FileFilter> list{allImages, kra, png, jpeg, allFiles, tarGz, zip, txt};
+    // Not in the MIME database, so only the filter knows this extension.
+    FileFilter custom{{{.kind = Kind::Glob, .pattern = "*.customext"}}};
+    std::vector<FileFilter> list{allImages, kra, png, jpeg, allFiles, tarGz, zip, txt, custom};
   };
 
   void testExtensionReplacement() {
@@ -205,15 +207,18 @@ namespace {
 
   void testBareNameCompletion() {
     const SaveFilterFixture f;
-    TEST_CHECK(luciole::completeChooserSaveName("sketch", f.png) == "sketch.png");
-    TEST_CHECK(luciole::completeChooserSaveName("project.v1", f.png) == "project.v1.png");
-    TEST_CHECK(luciole::completeChooserSaveName("Mr.Robot", f.png) == "Mr.Robot.png");
-    TEST_CHECK(luciole::completeChooserSaveName("notes.final", f.png) == "notes.final.png");
-    TEST_CHECK(luciole::completeChooserSaveName(".bashrc", f.txt) == ".bashrc.txt");
-    TEST_CHECK(luciole::completeChooserSaveName("sketch.", f.png) == "sketch.png");
-    TEST_CHECK(luciole::completeChooserSaveName("sketch.webp", f.png) == "sketch.webp");
-    TEST_CHECK(luciole::completeChooserSaveName("archive.7z", f.png) == "archive.7z");
-    TEST_CHECK(luciole::completeChooserSaveName("sketch", f.allFiles) == "sketch");
+    TEST_CHECK(luciole::completeChooserSaveName("sketch", f.png, f.list) == "sketch.png");
+    TEST_CHECK(luciole::completeChooserSaveName("project.v1", f.png, f.list) == "project.v1.png");
+    TEST_CHECK(luciole::completeChooserSaveName("Mr.Robot", f.png, f.list) == "Mr.Robot.png");
+    TEST_CHECK(luciole::completeChooserSaveName("notes.final", f.png, f.list) == "notes.final.png");
+    TEST_CHECK(luciole::completeChooserSaveName(".bashrc", f.txt, f.list) == ".bashrc.txt");
+    TEST_CHECK(luciole::completeChooserSaveName("sketch.", f.png, f.list) == "sketch.png");
+    TEST_CHECK(luciole::completeChooserSaveName("sketch.webp", f.png, f.list) == "sketch.webp");
+    TEST_CHECK(luciole::completeChooserSaveName("archive.7z", f.png, f.list) == "archive.7z");
+    TEST_CHECK(luciole::completeChooserSaveName("sketch", f.allFiles, f.list) == "sketch");
+    TEST_CHECK(luciole::completeChooserSaveName("sketch", f.custom, f.list) == "sketch.customext");
+    TEST_CHECK(luciole::completeChooserSaveName("sketch.customext", f.custom, f.list) == "sketch.customext");
+    TEST_CHECK(luciole::completeChooserSaveName("sketch.customext", f.png, f.list) == "sketch.customext");
   }
 
   void testFilterMatchingAndStem() {

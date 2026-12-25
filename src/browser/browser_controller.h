@@ -31,7 +31,7 @@ namespace luciole {
   class BrowserController {
   public:
     BrowserController(
-        SortOptions sort, bool showHidden, bool showBackups = true,
+        SortOptions sort, bool showHidden, bool showBackups = true, DirectorySession::MediaFactsCheck mediaFacts = {},
         const FolderTotalsService::NetworkFilesystemCheck& networkCheck = [](const std::string& path) {
           return luciole::networkFilesystem(path);
         }
@@ -106,6 +106,8 @@ namespace luciole {
         bool visible, bool metadataOnly = false, bool includeMonitored = false
     );
     void refreshIfStale();
+    // Rechecks local symlink targets in the current folder and expanded tree branches after mounts change.
+    void recheckLinks();
     MountInteraction* mountInteraction() const;
     void stop();
     void toggleHidden();
@@ -118,6 +120,7 @@ namespace luciole {
     void editSearchQuery(std::string text);
     void submitSearchQuery();
     void setSearchComposing(bool composing);
+    void setSearchOrderHeld(bool held);
     bool searchPending() const { return m_searchPending; }
     void activate(EntryId id);
     // Returns true when the callback was deferred. Retired browsing contexts discard it.
@@ -251,6 +254,7 @@ namespace luciole {
     FolderItemRules m_folderItemRules; // What m_folderItemsCache was counted under.
     bool m_sortingByItems = false;
     std::shared_ptr<int> m_lifetime = std::make_shared<int>(0);
+    DirectorySession::MediaFactsCheck m_mediaFacts;
     DirectoryModel m_model;
     std::unique_ptr<DirectoryTree> m_tree;
     DirectorySession m_session;

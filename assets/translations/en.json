@@ -139,6 +139,7 @@
       "stop": "Stop Loading"
     },
     "open": {
+      "already-in-folder": "The containing folder is already open.",
       "containing-folder": "Show in Containing Folder",
       "link-target": "Show Link Target",
       "with": "Open With…"
@@ -312,6 +313,10 @@
       "label": "Compression",
       "maximum": "Maximum"
     },
+    "conflict": {
+      "extract-hint": "Keep Both extracts to a separate, numbered folder. Existing files stay where they are.",
+      "extract-title": "Extraction Path Already Exists"
+    },
     "count": {
       "files": "{count} file",
       "files-plural": "{count} files",
@@ -350,6 +355,7 @@
     "error": {
       "backend-failed": "Archive backend failed.",
       "cancelled": "Archive operation cancelled.",
+      "damaged": "The archive is damaged or incomplete.",
       "expanded-size-limit": "Archive exceeds the expanded-size limit.",
       "extract-start-failed": "Could not start extraction.",
       "item-open-failed": "Could not open archive item",
@@ -391,7 +397,8 @@
     },
     "icon": {
       "folder": "Folder",
-      "link": "Link"
+      "link": "Link",
+      "review-link": "Link (review)"
     },
     "input": {
       "folder-replaced": "The archive folder moved or was replaced.",
@@ -410,6 +417,12 @@
       "cyclic": "Archive has a cyclic link chain.",
       "escapes-folder": "Archive link escapes the extraction folder.",
       "escapes-via-link": "Archive link escapes through another link.",
+      "next": "Next Link",
+      "position": "Link {index} of {total}",
+      "restore": "Restore Links",
+      "review-hint": "These links may point outside the extracted folder or form a loop. Restore them only if you trust the archive. Skipping them still extracts the other files.",
+      "review-title": "Review Symbolic Links",
+      "skip": "Skip Links",
       "too-deep": "Archive link is too deep."
     },
     "password": {
@@ -575,41 +588,63 @@
   },
   "common": {
     "accessed": "Accessed",
+    "album": "Album",
+    "artist": "Artist",
+    "aspect-ratio": "Aspect Ratio",
+    "audio-codec": "Audio Codec",
     "back": "Back",
+    "bit-rate": "Bit Rate",
     "cancel": "Cancel",
     "cancelled": "Cancelled",
     "cancelled-message": "Cancelled.",
     "close": "Close",
+    "color-space": "Color Space",
+    "copy": "Copy",
     "copy-report": "Copy Report",
     "create": "Create",
     "created": "Created",
     "creating": "Creating…",
+    "cut": "Cut",
+    "date-photographed": "Date Photographed",
     "details": "Details",
+    "dimensions": "Dimensions",
+    "duration": "Duration",
     "failed": "Failed",
     "file-system": "File System",
     "forward": "Forward",
+    "frame-rate": "Frame Rate",
+    "genre": "Genre",
     "group": "Group",
+    "height": "Height",
     "items": "Items",
     "location": "Location",
     "modified": "Modified",
     "name": "Name",
     "open": "Open",
+    "orientation": "Orientation",
     "owner": "Owner",
+    "paste": "Paste",
     "permissions": "Permissions",
+    "pixel-format": "Pixel Format",
     "properties": "Properties",
     "reading-metadata": "Reading item metadata…",
     "redo": "Redo",
+    "release-year": "Release Year",
     "rename": "Rename",
     "renaming": "Renaming…",
     "replace": "Replace",
     "saving": "Saving…",
+    "select-all": "Select All",
     "settings": "Settings",
     "size": "Size",
     "skipped": "Skipped",
+    "track": "Track",
     "type": "Type",
     "undo": "Undo",
     "unknown": "Unknown",
-    "unknown-error": "Unknown error."
+    "unknown-error": "Unknown error.",
+    "video-codec": "Video Codec",
+    "width": "Width"
   },
   "create": {
     "dialog": {
@@ -1500,8 +1535,6 @@
       "truncated": "Truncated"
     },
     "tooltip": {
-      "bytes": "{count} byte",
-      "bytes-plural": "{count} bytes",
       "metadata-unavailable": "Metadata unavailable",
       "source-changed": "This item changed",
       "status": "Status",
@@ -1971,6 +2004,10 @@
       "hint": "Expand folders in place in List view",
       "label": "Expandable Folders"
     },
+    "file-tooltips": {
+      "hint": "Name, type, size and modified date when hovering files in the views",
+      "label": "File Tooltips"
+    },
     "folder-icon": {
       "change-failed": "Could not change the folder icon. Try again.",
       "image-unaddressable": "Could not address the image file.",
@@ -2253,9 +2290,17 @@
       "hint": "Even with a single tab",
       "label": "Always Show Tab Bar"
     },
+    "tabs-per-pane": {
+      "hint": "Give each pane its own tabs. Turn off to split individual tabs.",
+      "label": "Tabs per Pane"
+    },
     "terminal-command": {
       "hint": "For example: foot or kitty. Leave empty to use $TERMINAL, then automatic discovery.",
       "label": "Terminal Command"
+    },
+    "thumbnail-checkerboard": {
+      "hint": "Show a checkerboard behind transparent areas of thumbnails",
+      "label": "Transparency Checkerboard"
     },
     "thumbnail-size-limit": {
       "hint": "Larger files get no thumbnail; video and audio are not limited",
@@ -2992,12 +3037,10 @@
       "inspect-failed": "Could not inspect destination",
       "into-itself": "A folder cannot be placed inside itself.",
       "leftovers-remain": "Previous or temporary items remain in {name} in the destination.",
-      "links-unsupported": "This destination does not allow the hard links needed to copy this folder safely.",
       "move-failed": "Could not move item",
       "not-attempted": "Not attempted.",
       "numbered-too-long": "The numbered filename would be too long.",
       "parent-replaced": "The source parent moved or was replaced.",
-      "partial-copy": "Check {path} for items already copied. {error}",
       "place-failed": "Could not place item in destination",
       "prepare-failed": "Could not prepare destination",
       "previous-retained": "The previous destination changed and was retained in {name}",
@@ -3146,6 +3189,9 @@
   },
   "view": {
     "column": {
+      "group-audio": "Audio",
+      "group-image": "Image",
+      "group-video": "Video",
       "resize-tooltip": "Resize column; Left/Right adjusts, Home resets"
     },
     "error": {

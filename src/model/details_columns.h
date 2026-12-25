@@ -13,7 +13,12 @@ namespace luciole {
     float modifiedWidth = 148.0F;
     // Every column after Modified, in DetailsColumn order.
     std::array<bool, kDetailsColumnCount - 3> extraVisible{};
-    std::array<float, kDetailsColumnCount - 3> extraWidths{148, 148, 120, 120, 104, 252, 88};
+    std::array<float, kDetailsColumnCount - 3> extraWidths{
+        148, 148, 120, 120, 104, 252, 88, // accessed, created, owner, group, permissions, location, items
+        120, 104, 104, 112, 112, 148,     // dimensions, duration, bit rate, audio codec, video codec, photo date
+        88,  88,  144, 140, 124, 112,     // width, height, orientation, album, artist, genre
+        88,  72,  96,  104, 96,  112      // release year, track, aspect ratio, color space, frame rate, pixel format
+    };
     bool visible(DetailsColumn column) const {
       const auto index = static_cast<std::size_t>(column);
       return index == 0 ? showType : index == 1 ? showSize : index == 2 ? showModified : extraVisible[index - 3];

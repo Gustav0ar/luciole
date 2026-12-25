@@ -37,6 +37,9 @@ private:
   FileMetadataView* m_metadata;
   Button* m_expandPreview = nullptr;
   bool m_expanded = false;
+  // Probe rows (format, pixel size...) of the last settled preview: stand-ins while the next file's probe runs, so
+  // the Details card keeps its height when previews change quickly.
+  luciole::MetadataFields m_settledProbe;
   // The fixed preview box, the text page shown in it in place of the image, and the status badge on Details.
   Flex *m_details, *m_stage, *m_page, *m_statusPill;
   Button *m_open, *m_openWith;

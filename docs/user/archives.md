@@ -4,12 +4,9 @@ Create, browse and extract archives without leaving Luciole.
 
 ## Create an archive
 
-Select native files or folders and choose **Compress**. Luciole creates ZIP, TAR and 7z archives. Compressed TAR variants (gzip, bzip2, XZ, Zstandard) depend on the installed archive library. When creating compressed archives, you can choose between Fast, Balanced and Maximum compression presets; uncompressed TAR skips this choice.
+Select native files or folders and choose **Compress**. Luciole creates ZIP, TAR and 7z archives in a private hidden staging folder beside the destination, so the destination filesystem needs room for the completed archive. The staging folder is excluded from the archive when the destination is inside a selected folder. Compressed TAR variants (gzip, bzip2, XZ, Zstandard) depend on the installed archive library. When creating compressed archives, you can choose between Fast, Balanced and Maximum compression presets; uncompressed TAR skips this choice. The dialog opens on the format and preset you last used.
 
 Symbolic links are stored as links with their original target text, not their contents. Absolute, outside-folder, missing and cyclic targets can be archived this way.
-
-> [!NOTE]
-> Luciole refuses to browse or extract an archive that contains escaping or cyclic links, even one it created itself.
 
 ## Browse an archive
 
@@ -18,6 +15,8 @@ Double-click, press `Enter` or choose **Open** on a supported local archive, or 
 - the name, format, compression, size and a contents summary
 - breadcrumbs for folders inside the archive
 - members with sortable **Name**, **Type**, **Size** and **Modified** columns
+
+You can browse an archive even if it contains symbolic links that point outside it or form a loop. The **Type** column marks these as **Link (review)**. You can open other files without restoring the links.
 
 Open a supported archive member to browse its contents inside Luciole. The breadcrumbs show the archive chain. Up or `Backspace` at an archive's root returns to its parent archive with its folder, selection and scroll position restored.
 
@@ -28,6 +27,8 @@ Other members open in their associated application. Large members and nested arc
 ### Drag members out
 
 Select files or folders in the archive, then drag the selection onto a folder or the file view in another Luciole window or a compatible Wayland file manager. You can open a second Luciole window with `Ctrl+N` before browsing the archive. The receiver copies only the selected entries, with their original names and directory contents. Dragging a file out of an archive subfolder copies the file itself, not the parent folders. The archive is never modified.
+
+If a link would point outside the dragged selection or form a loop, Luciole refuses the drag. Use **Extract…** to review those links.
 
 Luciole prepares the selection in private temporary storage when the receiver requests it. Large selections may take time and need free space in `TMPDIR`. The receiving file manager handles name conflicts and the final copy. Keep Luciole running until the receiving application has finished. Cancelled drags that never reach a destination discard their prepared files; successfully dropped temporary files remain until Luciole exits.
 
@@ -41,7 +42,15 @@ A batch runs in selection order and appears as one job in **File Operations**, w
 
 Using **Extract Here** from the file view selects the successfully extracted folders, including numbered output folders. Failed or skipped archives do not become selected outputs. Navigating away while extraction runs keeps the selection in your new location.
 
-The **Extract…** and **Extract Here** buttons on an archive page act on its selected members, or on the whole archive when nothing is selected. Existing output folders use the normal conflict dialog, see [file operations](file-operations.md#resolve-name-conflicts).
+The **Extract…** and **Extract Here** buttons on an archive page act on its selected members, or on the whole archive when nothing is selected.
+
+Luciole restores ordinary relative links automatically. If selected links use absolute paths, could lead outside the output folder or form a loop, **Review Symbolic Links** shows the stored paths and targets before extraction starts. Use **Next Link** to review each one. Your choice applies to all listed links in this archive.
+
+- **Skip Links** (the default) extracts the other entries.
+- **Restore Links** recreates the listed links exactly as stored. Only choose this for archives you trust. Luciole never follows the links during extraction, but opening them later may take you outside the extracted folder.
+- **Cancel** stops extraction and cancels any remaining archives in the batch.
+
+If the output folder already exists, **Keep Both** extracts to a numbered folder beside it. For example, if `photos` exists, Luciole creates `photos (1)` and leaves `photos` untouched. You can also **Skip** the archive or **Cancel** the job. Extraction never replaces or merges an existing folder.
 
 You can also drop one archive on a folder and choose **Extract Here** from the menu.
 
@@ -49,7 +58,7 @@ For a nested archive, the default extraction destination is beside the original 
 
 Extraction uses a private hidden staging folder beside its destination and checks available space there. A small `/tmp` does not limit the size of the extracted output. Capacity checks are estimates, so write errors are still reported. Archives that are unsafe or unsupported are refused with a message.
 
-Opening or dragging archive members, creating archives and provider scratch files still use temporary storage following `TMPDIR`, including private per-user folders configured through pam_tmpdir. Ancestors above the temporary and destination folders can allow search access while hiding directory listings.
+Opening or dragging archive members and provider scratch files use temporary storage following `TMPDIR`, including private per-user folders configured through pam_tmpdir. Libarchive's 7z encoder also spools compressed data in `TMPDIR`, so creating 7z archives needs temporary space in addition to destination space. Ancestors above the temporary and destination folders can allow search access while hiding directory listings.
 
 ## Supported inputs
 

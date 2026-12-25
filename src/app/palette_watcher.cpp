@@ -64,13 +64,27 @@ void luciole::PaletteWatcher::watch() {
   const auto folder = m_path.parent_path();
   std::error_code error;
   const auto target = std::filesystem::is_directory(folder, error) ? folder : folder.parent_path();
-  if (target == m_watched && m_monitor) {
+  if (target != m_watched || !m_monitor) {
+    m_watched = target;
+    m_monitor = DirectoryWatch::start(target, [this, folder](const std::filesystem::path& path) {
+      if (path == m_path || path == folder) {
+        scheduleReload();
+      }
+    });
+  }
+
+  // Template writers replace a linked file at its target. A target that is gone keeps its watch, to see it return.
+  const auto resolved = std::filesystem::canonical(m_path, error);
+  if (error || resolved == m_resolved) {
     return;
   }
-  m_watched = target;
-  m_monitor = DirectoryWatch::start(target, [this, folder](const std::filesystem::path& path) {
-    if (path == m_path || path == folder) {
-      scheduleReload();
-    }
-  });
+  m_resolved = resolved;
+  m_resolvedMonitor.reset();
+  if (resolved != m_path) {
+    m_resolvedMonitor = DirectoryWatch::start(resolved.parent_path(), [this](const std::filesystem::path& path) {
+      if (path == m_resolved) {
+        scheduleReload();
+      }
+    });
+  }
 }

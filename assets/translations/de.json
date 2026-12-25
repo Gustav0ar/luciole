@@ -110,6 +110,7 @@
       "reset-column-visibility": "Spaltensichtbarkeit zurücksetzen",
       "reset-column-width": "Spaltenbreite zurücksetzen",
       "reset-column-widths": "Alle Spaltenbreiten zurücksetzen",
+      "search-field": "Suchfeld",
       "separator-missing": "Diese Trennlinie ist nicht mehr verfügbar.",
       "show-all-columns": "Alle Spalten anzeigen",
       "sibling-folders": "Geschwisterordner",
@@ -483,6 +484,7 @@
       "command-required": "Verschlüsselte 7z- und RAR-Archive erfordern einen installierten 7-Zip-Befehl (7zz oder 7z).",
       "encrypted-links-unsupported": "Verschlüsselte 7z-Link-Metadaten werden noch nicht unterstützt.",
       "extract-limit": "Der 7-Zip-Befehl konnte dieses Archiv nicht innerhalb seiner Limits entpacken.",
+      "header-invalid": "Der 7z-Header ist beschädigt oder unvollständig.",
       "header-unlock-failed": "Der 7z-Header konnte nicht entsperrt werden.",
       "listing-invalid": "Der 7-Zip-Befehl hat eine ungültige Liste zurückgegeben.",
       "members-unlock-failed": "Die ausgewählten 7z-Elemente konnten nicht entsperrt werden.",
@@ -2147,6 +2149,10 @@
       "placeholder": "Einstellungen durchsuchen",
       "title": "Einstellungen – Suche"
     },
+    "search-field": {
+      "hint": "Wird bei der Suche oder beim Filtern weiterhin angezeigt",
+      "label": "Suchfeld"
+    },
     "section": {
       "appearance": "Erscheinungsbild",
       "file-picker": "Dateiauswahl",
@@ -2472,6 +2478,7 @@
       "home": "Persönlich",
       "music": "Musik",
       "pictures": "Bilder",
+      "projects": "Projekte",
       "public": "Öffentlich",
       "templates": "Vorlagen",
       "trash": "Papierkorb",
@@ -2993,6 +3000,9 @@
       "place-failed": "Element konnte nicht im Ziel platziert werden",
       "prepare-failed": "Ziel konnte nicht vorbereitet werden",
       "previous-retained": "Das vorherige Ziel hat sich geändert und wurde in {name} beibehalten",
+      "rclone-copy-only": "Es können nur normale Dateien und Ordner auf eine rclone-Einbindung kopiert werden. Wählen Sie „Kopieren“ und überprüfen Sie den Upload, bevor Sie die Originale löschen.",
+      "rclone-partial": "{error} Überprüfen Sie {path} auf unvollständige Dateien.",
+      "rclone-replace": "Diese rclone-Einbindung kann vorhandene Elemente nicht sicher ersetzen. Wählen Sie „Beides behalten“ oder „Überspringen“.",
       "remove-merged-failed": "Der leere zusammengeführte Quellordner konnte nicht entfernt werden",
       "remove-staging-failed": "Das Staging konnte vor dem Zusammenführen nicht entfernt werden: {name}",
       "replace-removes-source": "Ein Ersetzen würde die Übertragungsquelle entfernen.",

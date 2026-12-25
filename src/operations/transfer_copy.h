@@ -83,6 +83,9 @@ namespace luciole::transfer {
     std::atomic<bool> stopCopies{false};
     // Active destination pacing cap (0 disables pacing on fixed local disks).
     std::size_t paceLimit = 0;
+    // Set per item when the destination refuses Windows-invalid names; target() then rewrites them.
+    bool portableNames = false;
+    std::string target(const std::string& name) const;
     bool* rangeSyncUnsupported = nullptr;
     const WritebackOps* writebackOps = nullptr;
     std::function<void()> prepareAsyncStage;
@@ -106,9 +109,6 @@ namespace luciole::transfer {
       int from, const std::string& name, int to, const std::string& target, CopyWork& work, unsigned depth,
       bool* published = nullptr
   );
-  // Publish a verified copy one exclusive name at a time. The tree then describes the created entries.
-  void
-  linkStagedCopy(int stage, int destination, const std::string& target, Tree& tree, CopyWork& work, bool& published);
   void verifyTree(int parent, const Tree& tree, CopyWork& work);
   void removeSource(int parent, const Tree& tree, CopyWork& work);
   void removeTemporary(int parent, const std::string& name, CopyWork& work);

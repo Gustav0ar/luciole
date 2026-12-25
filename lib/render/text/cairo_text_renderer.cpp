@@ -65,10 +65,10 @@ namespace {
   // text/family and differ only in the small integral fields (size, scale,
   // maxLines), whose std::hash is near-identity and clusters adjacent buckets;
   // seeding from a non-trivial constant decorrelates the low bits.
-  constexpr std::size_t kTextHashSalt = 0x7E4B2A9C5D3F8161ULL;
+  constexpr std::uint64_t kTextHashSalt = 0x7E4B2A9C5D3F8161ULL;
 
-  std::size_t hashFont(const TextFont& font) {
-    std::size_t seed = std::hash<std::string>{}(font.family);
+  std::uint64_t hashFont(const TextFont& font) {
+    std::uint64_t seed = std::hash<std::string>{}(font.family);
     hashCombine(seed, std::hash<int>{}(static_cast<int>(font.weight)));
     hashCombine(seed, std::hash<std::string>{}(font.features));
     return seed;
@@ -273,7 +273,7 @@ bool CairoTextRenderer::CacheKey::operator==(const CacheKey& other) const noexce
 }
 
 std::size_t CairoTextRenderer::CacheKeyHash::operator()(const CacheKey& k) const noexcept {
-  std::size_t seed = kTextHashSalt;
+  std::uint64_t seed = kTextHashSalt;
   hashCombine(seed, std::hash<std::string>{}(k.text));
   hashCombine(seed, hashFont(k.font));
   hashCombine(seed, std::hash<std::uint32_t>{}(k.sizeBits));
@@ -284,7 +284,7 @@ std::size_t CairoTextRenderer::CacheKeyHash::operator()(const CacheKey& k) const
   hashCombine(seed, std::hash<std::uint8_t>{}(static_cast<std::uint8_t>(k.ellipsize)));
   hashCombine(seed, std::hash<std::uint32_t>{}(k.colorRgba));
   hashCombine(seed, std::hash<bool>{}(k.useMarkup));
-  return seed;
+  return static_cast<std::size_t>(seed);
 }
 
 bool CairoTextRenderer::MetricsKey::operator==(const MetricsKey& other) const noexcept {
@@ -300,7 +300,7 @@ bool CairoTextRenderer::MetricsKey::operator==(const MetricsKey& other) const no
 }
 
 std::size_t CairoTextRenderer::MetricsKeyHash::operator()(const MetricsKey& k) const noexcept {
-  std::size_t seed = std::hash<std::string>{}(k.text);
+  std::uint64_t seed = std::hash<std::string>{}(k.text);
   hashCombine(seed, hashFont(k.font));
   hashCombine(seed, std::hash<std::uint32_t>{}(k.sizeBits));
   hashCombine(seed, std::hash<std::uint32_t>{}(k.maxWidthBits));
@@ -309,7 +309,7 @@ std::size_t CairoTextRenderer::MetricsKeyHash::operator()(const MetricsKey& k) c
   hashCombine(seed, std::hash<std::uint8_t>{}(static_cast<std::uint8_t>(k.align)));
   hashCombine(seed, std::hash<std::uint8_t>{}(static_cast<std::uint8_t>(k.ellipsize)));
   hashCombine(seed, std::hash<bool>{}(k.useMarkup));
-  return seed;
+  return static_cast<std::size_t>(seed);
 }
 
 bool CairoTextRenderer::FontMetricsKey::operator==(const FontMetricsKey& other) const noexcept {
@@ -317,10 +317,10 @@ bool CairoTextRenderer::FontMetricsKey::operator==(const FontMetricsKey& other) 
 }
 
 std::size_t CairoTextRenderer::FontMetricsKeyHash::operator()(const FontMetricsKey& k) const noexcept {
-  std::size_t seed = hashFont(k.font);
+  std::uint64_t seed = hashFont(k.font);
   hashCombine(seed, std::hash<std::uint32_t>{}(k.sizeBits));
   hashCombine(seed, std::hash<std::uint32_t>{}(k.scaleBits));
-  return seed;
+  return static_cast<std::size_t>(seed);
 }
 
 // ── Lifecycle ───────────────────────────────────────────────────────────────

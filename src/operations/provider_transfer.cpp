@@ -804,6 +804,64 @@ struct luciole::ProviderTransfer::State {
     disableRemoteHistory();
     return {};
   }
+  static bool sameRemoteMount(const Node& node, GFileInfo* parent) {
+    if (node.source.isNative()
+        || node.parent.isNative()
+        || transferDeviceSource(node.source)
+        || transferDeviceDestination(node.parent)) {
+      return false;
+    }
+    const auto* source = infoString(node.captured.get(), G_FILE_ATTRIBUTE_ID_FILESYSTEM);
+    const auto* destination = infoString(parent, G_FILE_ATTRIBUTE_ID_FILESYSTEM);
+    return source && destination && *source && std::string_view(source) == destination;
+  }
+  // A Move within one remote mount renames on the server. GIO's move without fallback renames atomically or changes
+  // nothing, so any failure but cancellation returns false and the caller stages a copy instead. History proofs are
+  // taken from the source before the rename, since the renamed item is the same object; checked by serverRename in
+  // provider_move_history_test.
+  bool serverMove(Node& node, GFileInfo* parent, const Location& target, const CancelToken& token) {
+    if (actionFor(node) != TransferAction::Move || !sameRemoteMount(node, parent)) {
+      return false;
+    }
+    auto operation = operationHistory ? operationHistory->prepareProvider(node.source, target, node.source) : nullptr;
+    auto proof = prepareHistory(node, target, node.source, false, token);
+    unchanged(parent, info(node.parent, token).get(), false);
+    unchanged(node.captured.get(), info(node.source, token).get());
+    GError* error = nullptr;
+    if (!g_file_move(
+            gioFile(node.source).get(), gioFile(target).get(),
+            static_cast<GFileCopyFlags>(G_FILE_COPY_NOFOLLOW_SYMLINKS | G_FILE_COPY_NO_FALLBACK_FOR_MOVE),
+            gioCancellable(token), nullptr, nullptr, &error
+        )) {
+      if (proof) {
+        proof->preserveInactive();
+      }
+      if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+        fail(error);
+      }
+      g_error_free(error);
+      return false;
+    }
+    node.result.destination = target;
+    node.published = true;
+    node.destinationStamp = info(target, token);
+    if (operationHistory) {
+      operationHistory->published(operation);
+    }
+    if (proof && collectingRemote) {
+      try {
+        proof->published(token);
+        proof->sourceRemoved(token);
+        remoteEffects.push_back(proof);
+      } catch (const FileErrorException&) {
+        proof->preserveInactive();
+        disableRemoteHistory();
+      }
+    }
+    node.result.outcome = TransferOutcome::Moved;
+    node.result.error.reset();
+    return true;
+  }
   void completeMove(Tree& tree, const std::shared_ptr<const ProviderCopyEffect>& proof, const CancelToken& token) {
     if (proof && collectingRemote) {
       proof->beforeSourceRemoval(token);
@@ -1301,6 +1359,9 @@ struct luciole::ProviderTransfer::State {
       }
       if (operationHistory && !node.inCreated) {
         operationHistory->beforeTransfer(node.source, target);
+      }
+      if (!existing && !administrator && serverMove(node, parent.get(), target, token)) {
+        return;
       }
       if (nativeCopies && (request.action == TransferAction::Copy || node.inCreated) && node.parent.isNative()) {
         download(node, target, parent.get(), existing.get(), *nativeCopies);
