@@ -462,6 +462,32 @@ namespace {
     TEST_CHECK(
         R::state(A::Restore, context, request).enabled && R::state(A::DeletePermanently, context, request).enabled
     );
+
+    context.query = "alpha";
+    const auto match = R::capture(context);
+    const auto actions = {A::Restore, A::DeletePermanently, A::CutFiles};
+    for (const auto action : actions) {
+      TEST_CHECK(!R::state(action, context, request).enabled);
+      TEST_CHECK(R::state(action, context, match).enabled);
+    }
+    const auto topLevel = data.entries.front();
+    auto nested = topLevel;
+    nested.id = 2;
+    nested.place = luciole::Location::fromUri("trash:///folder/alpha.txt");
+    nested.setIdentity(luciole::FileIdentity{"trash-volume", "item-2"});
+    data.entries = {topLevel, nested};
+    ++data.generation;
+    model.applySnapshot(data);
+    model.selectAll();
+    const auto mixed = R::capture(context);
+    TEST_CHECK(mixed.targets.size() == 2);
+    for (const auto action : actions) {
+      const auto state = R::state(action, context, mixed);
+      TEST_CHECK(!state.enabled && state.reasonKey == "actions.trash.needs-trashed");
+    }
+    context.query = {};
+    data.entries = {topLevel};
+
     test::editEntries(data, [&](auto& entries) { entries[0].access.rename = false; });
     ++data.generation;
     model.applySnapshot(data);

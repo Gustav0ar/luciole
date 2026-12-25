@@ -166,17 +166,13 @@ namespace {
     if (const auto state = writable(c); !state.enabled) {
       return state;
     }
-    if (r.folder != luciole::Location::trash() || !c.query.empty() || !ready(c)) {
+    if (r.folder != luciole::Location::trash() || !ready(c) || !all(c, r, [](const DirectoryEntry& entry) {
+          return entry.location().parent() == luciole::Location::trash();
+        })) {
       return unavailable("actions.trash.needs-trashed");
     }
     if (!all(c, r, [](const DirectoryEntry& entry) {
-          const auto location = entry.location();
-          const auto parent = location.parent();
-          return location.isTrash()
-              && parent
-              && *parent == luciole::Location::trash()
-              && entry.identity().has_value()
-              && entry.access.remove.value_or(true);
+          return entry.identity().has_value() && entry.access.remove.value_or(true);
         })) {
       return unavailable("actions.trash.provider-denied");
     }
