@@ -314,10 +314,17 @@ void luciole::FileIcon::doLayout(Renderer& renderer) {
       && !m_thumbnailSource->symlink
       && m_thumbnailSource->modifiedSeconds
       && (pixels != m_thumbnailPixels || !m_thumbnails->touch(m_thumbnail, true))) {
-    // Until fresh facts arrive, reuse the old row's exact texture without starting a decode.
-    m_thumbnail = m_metadataPending ? m_thumbnails->prepared(*m_thumbnailSource, pixels)
-                                    : m_thumbnails->request(*m_thumbnailSource, pixels);
-    m_thumbnailPixels = pixels;
+    if (!m_metadataPending) {
+      m_thumbnail = m_thumbnails->request(*m_thumbnailSource, pixels);
+      m_thumbnailPixels = pixels;
+    } else if (auto exact = m_thumbnails->prepared(*m_thumbnailSource, pixels)) {
+      // Until fresh facts arrive, reuse the old row's exact texture without starting a decode.
+      m_thumbnail = std::move(exact);
+      m_thumbnailPixels = pixels;
+    } else if (!m_thumbnails->touch(m_thumbnail, true)) {
+      m_thumbnail.reset();
+    }
+    // A live thumbnail of another size stays with its old m_thumbnailPixels, so fresh facts request the new size.
   }
   const bool sameItem = !std::exchange(m_newItem, false);
   const bool waitingForThumbnail = sameItem && m_texture.texture().valid() && m_thumbnail && !m_thumbnail->ready;
