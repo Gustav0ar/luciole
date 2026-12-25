@@ -1982,6 +1982,10 @@
       "hint": "Expand folders in place in List view",
       "label": "Expandable Folders"
     },
+    "file-tooltips": {
+      "hint": "Name, type, size and modified date when hovering files in the views",
+      "label": "File Tooltips"
+    },
     "folder-icon": {
       "change-failed": "Could not change the folder icon. Try again.",
       "image-unaddressable": "Could not address the image file.",

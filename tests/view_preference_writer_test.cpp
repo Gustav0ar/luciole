@@ -63,7 +63,8 @@ namespace {
          {P::ConfirmDriveRemoval, true},
          {P::SidebarTree, false},
          {P::ShowNetwork, true},
-         {P::ExpandableFolders, true}}
+         {P::ExpandableFolders, true},
+         {P::ShowFileTooltips, false}}
     );
     writer.submit(
         {{P::Density, luciole::ViewDensity::Comfortable},
@@ -81,7 +82,8 @@ namespace {
          {P::ConfirmDriveRemoval, false},
          {P::SidebarTree, true},
          {P::ShowNetwork, false},
-         {P::ExpandableFolders, false}}
+         {P::ExpandableFolders, false},
+         {P::ShowFileTooltips, true}}
     );
     writer.saveGridIconSize(96);
     writer.saveGridIconSize(64);
@@ -132,6 +134,7 @@ namespace {
         && loaded->browser.viewMode == luciole::ViewMode::Grid
         && !loaded->browser.showHidden
         && !loaded->browser.showBackups
+        && loaded->browser.showFileTooltips
         && loaded->browser.singleClickLocationEdit
         && !loaded->browser.switchToNewTab
         && !loaded->browser.confirmPermanentDeletion
@@ -166,6 +169,7 @@ namespace {
         error.empty()
         && shown
         && shown->browser.showHidden
+        && shown->browser.showFileTooltips
         && shown->browser.gridIconSize == 64
         && !shown->browser.showSidebar
         && shown->browser.sort == finalSort

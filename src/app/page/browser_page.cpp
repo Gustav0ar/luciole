@@ -1206,7 +1206,11 @@ void BrowserPage::pointer(const PointerEvent& event) {
 }
 
 std::optional<luciole::FileTooltipTarget> BrowserPage::fileTooltipAt(float x, float y) const {
-  if (!m_visible || overlay() || m_renameController.editingFile() || m_sidebar.drawerContains(x, y)) {
+  if (!m_savedSettings.showFileTooltips
+      || !m_visible
+      || overlay()
+      || m_renameController.editingFile()
+      || m_sidebar.drawerContains(x, y)) {
     return std::nullopt;
   }
   const luciole::BrowserController* controller = &browser();

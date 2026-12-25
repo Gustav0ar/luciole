@@ -20,7 +20,6 @@ namespace luciole {
     float sectionHeaderHeight() const override;
     std::unique_ptr<Node> createSectionHeader() override;
     void bindSectionHeader(Node& header, std::size_t section) override;
-    std::string itemTooltip(std::size_t index) const override;
     [[nodiscard]] std::unique_ptr<Node> createTile() override;
     std::unique_ptr<Node> createDecoration() override;
     void bindDecoration(Node& decoration, const VirtualGridDecorationLayout& layout) override;

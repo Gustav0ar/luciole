@@ -453,19 +453,6 @@ void luciole::FileViewAdapter::bindDecoration(Node& decoration, const VirtualGri
       );
 }
 
-std::string luciole::FileViewAdapter::itemTooltip(std::size_t index) const {
-  const auto& model = m_browser.model();
-  if (m_mode == ViewMode::Grid || index >= model.rows().size()) {
-    return {};
-  }
-  const auto id = model.rows()[index];
-  if (m_renamingEntry && id == *m_renamingEntry) {
-    return {};
-  }
-  const auto* entry = model.entry(id);
-  return entry != nullptr ? std::format("{}\n{}", entry->displayName(), model.typeLabel(id)) : std::string{};
-}
-
 std::optional<LayoutRect> luciole::FileViewAdapter::entryNameRect(EntryId id, float singleLineHeight) const {
   for (const auto& [tile, state] : m_tiles) {
     if (state.entry != id || !tile->visible()) {

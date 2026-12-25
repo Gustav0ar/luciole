@@ -465,6 +465,7 @@ namespace {
       ),
       describe(P::ShowEmblems, "show_emblems", [](S& s) -> auto& { return s.presentation.showEmblems; }),
       describe(P::SelectionGutters, "selection_gutters", [](S& s) -> auto& { return s.presentation.selectionGutters; }),
+      describe(P::ShowFileTooltips, "show_file_tooltips", [](S& s) -> auto& { return s.showFileTooltips; }),
       describe(
           P::ThumbnailCheckerboard, "thumbnail_checkerboard",
           [](S& s) -> auto& { return s.presentation.thumbnailCheckerboard; }

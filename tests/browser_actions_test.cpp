@@ -1547,15 +1547,12 @@ namespace {
     };
     adapter.bindDecoration(*decoration, layout);
     TEST_CHECK(decoration->visible());
-    TEST_CHECK(!adapter.itemTooltip(0).empty());
     adapter.setRenamingEntry(firstId);
     adapter.bindDecoration(*decoration, layout);
     TEST_CHECK(!decoration->visible());
-    TEST_CHECK(adapter.itemTooltip(0).empty());
     adapter.setRenamingEntry(std::nullopt);
     adapter.bindDecoration(*decoration, layout);
     TEST_CHECK(decoration->visible());
-    TEST_CHECK(!adapter.itemTooltip(0).empty());
   }
 
   void testDiskUsageAction() {

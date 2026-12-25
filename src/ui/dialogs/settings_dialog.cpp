@@ -369,6 +369,7 @@ void SettingsDialog::addViewsPage() {
   addBool(
       P::SelectionGutters, i18n::tr("settings.selection-gutters.label"), i18n::tr("settings.selection-gutters.hint")
   );
+  addBool(P::ShowFileTooltips, i18n::tr("settings.file-tooltips.label"), i18n::tr("settings.file-tooltips.hint"));
   addBool(
       P::ThumbnailCheckerboard, i18n::tr("settings.thumbnail-checkerboard.label"),
       i18n::tr("settings.thumbnail-checkerboard.hint")
