@@ -31,7 +31,7 @@ namespace {
   // identity map on most libstdc++/libc++ builds, which clusters sequential
   // codepoints into adjacent buckets and degrades the open-addressing probe
   // sequence; seeding from a non-trivial constant decorrelates the low bits.
-  constexpr std::size_t kGlyphHashSalt = 0x7E4B2A9C5D3F8161ULL;
+  constexpr std::uint64_t kGlyphHashSalt = 0x7E4B2A9C5D3F8161ULL;
 
   // Hinting is disabled for icons: tabler glyphs are monoline strokes with
   // fractional widths by design. Autohinter snaps each stroke to the nearest
@@ -63,11 +63,11 @@ bool CairoGlyphRenderer::CacheKey::operator==(const CacheKey& other) const noexc
 }
 
 std::size_t CairoGlyphRenderer::CacheKeyHash::operator()(const CacheKey& k) const noexcept {
-  std::size_t seed = kGlyphHashSalt;
+  std::uint64_t seed = kGlyphHashSalt;
   hashCombine(seed, std::hash<char32_t>{}(k.codepoint));
   hashCombine(seed, std::hash<std::uint32_t>{}(k.sizeQ));
   hashCombine(seed, std::hash<std::uint16_t>{}(k.scaleQ));
-  return seed;
+  return static_cast<std::size_t>(seed);
 }
 
 CairoGlyphRenderer::CairoGlyphRenderer() = default;
