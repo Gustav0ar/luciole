@@ -106,6 +106,8 @@ namespace luciole {
         bool visible, bool metadataOnly = false, bool includeMonitored = false
     );
     void refreshIfStale();
+    // Rechecks local symlink targets in the current folder and expanded tree branches after mounts change.
+    void recheckLinks();
     MountInteraction* mountInteraction() const;
     void stop();
     void toggleHidden();

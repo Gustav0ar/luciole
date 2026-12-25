@@ -304,6 +304,15 @@ void luciole::DirectoryTree::refreshStale() {
   }
 }
 
+void luciole::DirectoryTree::recheckLinks() {
+  for (auto& [id, node] : m_nodes) {
+    (void)id;
+    if (node->started) {
+      node->session.recheckLinks();
+    }
+  }
+}
+
 bool luciole::DirectoryTree::requestMetadata(EntryId id, std::uint8_t details) {
   const auto owner = m_childOwners.find(id);
   if (owner == m_childOwners.end()) {

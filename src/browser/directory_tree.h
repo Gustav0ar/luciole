@@ -35,6 +35,7 @@ namespace luciole {
         bool metadataOnly = false, bool includeMonitored = false
     );
     void refreshStale();
+    void recheckLinks();
     bool requestMetadata(EntryId id, std::uint8_t details);
     TreeRowInfo row(EntryId id) const;
     void setChangedCallback(std::function<void()> callback) { m_changed = std::move(callback); }

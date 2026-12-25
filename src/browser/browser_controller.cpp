@@ -574,6 +574,13 @@ void luciole::BrowserController::refreshIfStale() {
   }
 }
 
+void luciole::BrowserController::recheckLinks() {
+  m_session.recheckLinks();
+  if (m_tree) {
+    m_tree->recheckLinks();
+  }
+}
+
 void luciole::BrowserController::stop() {
   if (m_tree) {
     m_tree->clear();

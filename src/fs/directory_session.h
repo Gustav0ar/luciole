@@ -79,6 +79,9 @@ namespace luciole {
     void revalidate(bool invalidateCatalogueFacts = false);
     // Incrementally updates specific direct child names when possible; falls back to revalidate() if needed.
     void revalidateChildren(std::vector<std::string> names, bool invalidateMetadata = false);
+    // Rechecks the published local symlink targets (and their icons) without relisting the folder, for example
+    // after a drive mounts and makes an earlier dangling target reachable.
+    void recheckLinks();
     void cancel();
     // True when a live OS or provider monitor reports changes without periodic checks.
     bool monitored() const;

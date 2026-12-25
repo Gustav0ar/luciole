@@ -163,6 +163,12 @@ void luciole::PlacesSidebar::refreshIfStale() {
   }
 }
 
+void luciole::PlacesSidebar::recheckLinks() {
+  if (m_tree) {
+    m_tree->recheckLinks();
+  }
+}
+
 void luciole::PlacesSidebar::setOpenCallback(std::function<void(const Location&)> callback) {
   m_open = std::move(callback);
 }

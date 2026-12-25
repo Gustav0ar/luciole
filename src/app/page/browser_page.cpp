@@ -666,6 +666,20 @@ void BrowserPage::placesChanged() {
   m_surface->requestUpdate();
 }
 
+void BrowserPage::drivesChanged() {
+  placesChanged();
+  if (m_miller.enabled()) {
+    for (const auto& column : m_miller.columns()) {
+      column->browser->recheckLinks();
+    }
+  } else {
+    m_browser.recheckLinks();
+  }
+  if (m_sidebar.hasPlaces()) {
+    m_sidebar.places().recheckLinks();
+  }
+}
+
 void BrowserPage::driveUsageChanged() {
   // Background tabs build their scene on first mount, and new drive rows read the current usage then.
   if (!m_root) {

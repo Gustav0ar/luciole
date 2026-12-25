@@ -159,6 +159,7 @@ public:
   // Per-folder views were loaded, switched on or off, or changed in any page: apply the current folder's again.
   void folderViewsChanged() { m_folderView.apply(); }
   void placesChanged();
+  void drivesChanged();
   void driveUsageChanged();
   void clipboardChanged();
   void clearExternalDrop();
