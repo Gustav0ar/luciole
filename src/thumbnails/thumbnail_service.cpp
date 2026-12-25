@@ -716,20 +716,33 @@ bool luciole::ThumbnailService::touch(const std::shared_ptr<const FileIconImage>
   item.seen = std::chrono::steady_clock::now();
   return true;
 }
-std::shared_ptr<const luciole::FileIconImage> luciole::ThumbnailService::prepared(const DirectoryEntry& source) {
+std::shared_ptr<const luciole::FileIconImage>
+luciole::ThumbnailService::prepared(const DirectoryEntry& source, std::optional<int> thumbnailPixels) {
   if (m_state->clearing || m_state->options.policy == ThumbnailPolicy::Never) {
     return {};
   }
+  const auto lookup = [&](int side, ThumbnailPurpose purpose) -> std::shared_ptr<const FileIconImage> {
+    const auto found = m_state->cache.find(cacheKey(source, side, purpose));
+    if (found == m_state->cache.end()) {
+      return {};
+    }
+    const auto& item = found->second;
+    if (!item.image->pixels
+        || item.source.type != source.type
+        || item.source.symlink != source.symlink
+        || item.source.contentType != source.contentType) {
+      return {};
+    }
+    (void)touch(item.image, true);
+    return item.image;
+  };
+  if (thumbnailPixels) {
+    return lookup(pixelSizeClass(*thumbnailPixels, ThumbnailPurpose::Thumbnail), ThumbnailPurpose::Thumbnail);
+  }
   for (const int side : {kMaxPreviewImageSide, 1024, 512, 256, 128}) {
     for (const auto purpose : {ThumbnailPurpose::Preview, ThumbnailPurpose::Thumbnail}) {
-      const auto found = m_state->cache.find(cacheKey(source, side, purpose));
-      if (found != m_state->cache.end()
-          && found->second.image->pixels
-          && found->second.source.type == source.type
-          && found->second.source.symlink == source.symlink
-          && found->second.source.contentType == source.contentType) {
-        (void)touch(found->second.image, true);
-        return found->second.image;
+      if (auto image = lookup(side, purpose)) {
+        return image;
       }
     }
   }
