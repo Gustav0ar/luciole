@@ -5,7 +5,33 @@
 #include "fs/gio_ptr.h"
 #include "i18n/i18n.h"
 
+#include <array>
+#include <chrono>
 #include <format>
+
+namespace {
+  std::string mediaDuration(std::uint64_t micros) {
+    const std::chrono::hh_mm_ss split{std::chrono::microseconds(micros)};
+    return split.hours().count()
+        ? std::format("{}:{:02d}:{:02d}", split.hours().count(), split.minutes().count(), split.seconds().count())
+        : std::format("{}:{:02d}", split.minutes().count(), split.seconds().count());
+  }
+
+  std::string_view orientationKey(std::uint8_t orientation) {
+    constexpr std::array<std::string_view, 9> keys{
+        "",
+        "",
+        "properties.orientation.mirrored-h",
+        "properties.orientation.rotated-180",
+        "properties.orientation.mirrored-v",
+        "properties.orientation.transposed",
+        "properties.orientation.rotated-cw",
+        "properties.orientation.transverse",
+        "properties.orientation.rotated-ccw"
+    };
+    return orientation < keys.size() ? keys[orientation] : std::string_view{};
+  }
+} // namespace
 
 std::uint8_t luciole::entryColumnDetails(DetailsColumn column) {
   switch (column) {
@@ -19,6 +45,25 @@ std::uint8_t luciole::entryColumnDetails(DetailsColumn column) {
     return EntryDetails::Group;
   case DetailsColumn::Permissions:
     return EntryDetails::Permissions;
+  case DetailsColumn::Dimensions:
+  case DetailsColumn::Duration:
+  case DetailsColumn::BitRate:
+  case DetailsColumn::AudioCodec:
+  case DetailsColumn::VideoCodec:
+  case DetailsColumn::DatePhotographed:
+  case DetailsColumn::Width:
+  case DetailsColumn::Height:
+  case DetailsColumn::Orientation:
+  case DetailsColumn::Album:
+  case DetailsColumn::Artist:
+  case DetailsColumn::Genre:
+  case DetailsColumn::ReleaseYear:
+  case DetailsColumn::Track:
+  case DetailsColumn::AspectRatio:
+  case DetailsColumn::ColorSpace:
+  case DetailsColumn::FrameRate:
+  case DetailsColumn::PixelFormat:
+    return EntryDetails::Media;
   default:
     return 0;
   }
@@ -63,6 +108,57 @@ std::string luciole::entryColumnText(
   case DetailsColumn::Items:
     // Only folders hold items; their counts come from BrowserController.
     return {};
+  case DetailsColumn::Dimensions:
+    return entry.media && entry.media->width && entry.media->height
+        ? std::format("{} × {}", *entry.media->width, *entry.media->height)
+        : std::string{};
+  case DetailsColumn::Width:
+    return entry.media && entry.media->width ? std::format("{}", *entry.media->width) : std::string{};
+  case DetailsColumn::Height:
+    return entry.media && entry.media->height ? std::format("{}", *entry.media->height) : std::string{};
+  case DetailsColumn::Duration:
+    return entry.media && entry.media->durationMicros ? mediaDuration(*entry.media->durationMicros) : std::string{};
+  case DetailsColumn::BitRate:
+    return entry.media && entry.media->bitsPerSecond
+        ? std::format("{} kb/s", (*entry.media->bitsPerSecond + 999U) / 1000U)
+        : std::string{};
+  case DetailsColumn::AudioCodec:
+    return entry.media ? std::string(entry.media->audioCodec.value_or(std::string_view{})) : std::string{};
+  case DetailsColumn::VideoCodec:
+    return entry.media ? std::string(entry.media->videoCodec.value_or(std::string_view{})) : std::string{};
+  case DetailsColumn::DatePhotographed:
+    return entry.media && entry.media->photoDateSeconds
+        ? formatFileTimestamp(entry.media->photoDateSeconds, dateFormat, timeFormat)
+        : std::string{};
+  case DetailsColumn::Orientation: {
+    if (!entry.media || !entry.media->orientation) {
+      return {};
+    }
+    const auto key = orientationKey(*entry.media->orientation);
+    return key.empty() ? std::string{} : std::string(i18n::tr(key));
+  }
+  case DetailsColumn::Album:
+    return entry.media ? entry.media->album.value_or("") : std::string{};
+  case DetailsColumn::Artist:
+    return entry.media ? entry.media->artist.value_or("") : std::string{};
+  case DetailsColumn::Genre:
+    return entry.media ? entry.media->genre.value_or("") : std::string{};
+  case DetailsColumn::ReleaseYear:
+    return entry.media && entry.media->releaseYear ? std::format("{}", *entry.media->releaseYear) : std::string{};
+  case DetailsColumn::Track:
+    return entry.media && entry.media->track ? std::format("{}", *entry.media->track) : std::string{};
+  case DetailsColumn::AspectRatio:
+    return entry.media ? entry.media->aspectRatio.value_or("") : std::string{};
+  case DetailsColumn::ColorSpace:
+    return entry.media ? std::string(entry.media->colorSpace.value_or(std::string_view{})) : std::string{};
+  case DetailsColumn::PixelFormat:
+    return entry.media ? std::string(entry.media->pixelFormat.value_or(std::string_view{})) : std::string{};
+  case DetailsColumn::FrameRate:
+    return entry.media && entry.media->frameRateMilli
+        ? (*entry.media->frameRateMilli % 1000U == 0U
+               ? std::format("{} fps", *entry.media->frameRateMilli / 1000U)
+               : std::format("{:.3f} fps", *entry.media->frameRateMilli / 1000.0))
+        : std::string{};
   }
   return i18n::tr("common.unknown");
 }
@@ -97,6 +193,72 @@ std::optional<std::uint64_t> luciole::entrySortNumber(const DirectoryEntry& entr
     return entry.details.createdSeconds;
   case SortField::Permissions:
     return entry.details.mode;
+  case SortField::Dimensions: {
+    if (!entry.media || !entry.media->width || !entry.media->height) {
+      return {};
+    }
+    return static_cast<std::uint64_t>(*entry.media->width) * *entry.media->height;
+  }
+  case SortField::Width: {
+    if (!entry.media) {
+      return {};
+    }
+    return entry.media->width;
+  }
+  case SortField::Height: {
+    if (!entry.media) {
+      return {};
+    }
+    return entry.media->height;
+  }
+  case SortField::Duration: {
+    if (!entry.media) {
+      return {};
+    }
+    return entry.media->durationMicros;
+  }
+  case SortField::BitRate: {
+    if (!entry.media) {
+      return {};
+    }
+    return entry.media->bitsPerSecond;
+  }
+  case SortField::FrameRate: {
+    if (!entry.media) {
+      return {};
+    }
+    return entry.media->frameRateMilli;
+  }
+  case SortField::AspectRatio: {
+    if (!entry.media) {
+      return {};
+    }
+    return entry.media->aspectRatioPerMille;
+  }
+  case SortField::DatePhotographed: {
+    if (!entry.media) {
+      return {};
+    }
+    return entry.media->photoDateSeconds;
+  }
+  case SortField::Orientation: {
+    if (!entry.media) {
+      return {};
+    }
+    return entry.media->orientation;
+  }
+  case SortField::ReleaseYear: {
+    if (!entry.media) {
+      return {};
+    }
+    return entry.media->releaseYear;
+  }
+  case SortField::Track: {
+    if (!entry.media) {
+      return {};
+    }
+    return entry.media->track;
+  }
   default:
     return {};
   }

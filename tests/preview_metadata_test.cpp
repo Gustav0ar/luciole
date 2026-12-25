@@ -7,10 +7,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <gdk-pixbuf/gdk-pixbuf.h>
+#include <iterator>
+#include <memory>
 #include <print>
+#include <span>
 #include <sys/stat.h>
 #include <thread>
 
@@ -80,6 +84,11 @@ namespace {
     TEST_CHECK(value(fields, "Duration") == "0:00:01.250");
     TEST_CHECK(value(fields, "Video codec") == "h264" && value(fields, "Frame size") == "1920 × 1080 px");
     TEST_CHECK(value(fields, "Frame rate") == "29.970 fps" && value(fields, "Frames").empty());
+    const auto zeroFrames =
+        luciole::parseMediaMetadata(R"({"streams":[{"codec_type":"video","nb_frames":"0","codec_name":"h264"}]})");
+    TEST_CHECK(value(zeroFrames, "Video codec") == "h264" && value(zeroFrames, "Frames").empty());
+    const auto counted = luciole::parseMediaMetadata(R"({"streams":[{"codec_type":"video","nb_frames":"42"}]})");
+    TEST_CHECK(value(counted, "Frames") == "42");
     TEST_CHECK(value(fields, "Rotation") == "-90°" && value(fields, "Channels") == "stereo");
     TEST_CHECK(value(fields, "Title") == "<b>literal café" && value(fields, "Artist") == "Artist Name");
     TEST_CHECK(luciole::parseMediaMetadata("broken").empty());
@@ -92,6 +101,29 @@ namespace {
         && value(unknown, "Frame rate").empty()
     );
     TEST_CHECK(luciole::parseMediaMetadata(std::string(70000, 'x')).empty());
+    // Both adapters consume one extraction, so the panel's rows and the columns' facts agree on the same JSON.
+    const auto* const both =
+        R"({"format":{"format_long_name":"QuickTime / MOV","duration":"1.25","bit_rate":"9868175",)"
+        R"("tags":{"artist":"Ada","date":"2026-11-23"}},)"
+        R"("streams":[{"codec_type":"video","codec_name":"h264","width":1920,"height":1080,)"
+        R"("avg_frame_rate":"112680000/1879957","pix_fmt":"yuv420p","color_space":"unknown"},)"
+        R"({"codec_type":"audio","codec_name":"aac","sample_rate":"48000","channels":2,"channel_layout":"stereo",)"
+        R"("bits_per_sample":16}]})";
+    const auto panel = luciole::parseMediaMetadata(both);
+    const auto shared = luciole::parseMediaFacts(both);
+    TEST_CHECK(value(panel, "Frame rate") == "59.938 fps" && shared.frameRateMilli == 59'938U);
+    TEST_CHECK(value(panel, "Sample rate") == "48000 Hz" && value(panel, "Audio depth") == "16-bit");
+    TEST_CHECK(value(panel, "Color space").empty() && !shared.colorSpace);
+    // A stream duration stands in when the format carries none.
+    const auto fallback = luciole::parseMediaMetadata(
+        R"({"format":{"format_long_name":"Test"},"streams":[{"codec_type":"video","codec_name":"h264",)"
+        R"("duration":"2.5","width":320,"height":240},{"codec_type":"audio","codec_name":"aac"}]})"
+    );
+    TEST_CHECK(value(fallback, "Duration") == "0:00:02.500");
+    TEST_CHECK(
+        luciole::parseMediaFacts(R"({"streams":[{"codec_type":"audio","duration":"2.5"}]})").durationMicros
+        == 2'500'000U
+    );
     const auto pdf =
         luciole::parsePdfMetadata("Title: <literal> café\nPages: 3\nPDF version: 1.7\nPage size: 612 x 792 pts\n");
     TEST_CHECK(value(pdf, "Pages") == "3" && value(pdf, "Title") == "<literal> café");
@@ -358,6 +390,12 @@ namespace {
          "ultrafast",
          "-pix_fmt",
          "yuv420p",
+         "-colorspace",
+         "bt709",
+         "-color_primaries",
+         "bt709",
+         "-color_trc",
+         "bt709",
          "-threads",
          "1",
          "-c:a",
@@ -394,12 +432,164 @@ namespace {
     fields = inspect(rotated, "video/mp4");
     TEST_CHECK(value(fields, "Frame size") == "160 × 90 px" && !value(fields, "Rotation").empty());
   }
+
+  void columnChecks(const fs::path& root) {
+    const auto image = root / "image <literal> café\n.png";
+    auto facts = luciole::probeEntryMediaFacts(image.native(), "image/png", {});
+    TEST_CHECK(facts.width == 640U && facts.height == 360U);
+    TEST_CHECK(!facts.durationMicros && !facts.bitsPerSecond && !facts.audioCodec && !facts.videoCodec);
+    TEST_CHECK(!facts.orientation && !facts.photoDateSeconds); // PNG carries no EXIF.
+    const auto clip = root / "clip café\n.mp4";
+    facts = luciole::probeEntryMediaFacts(clip.native(), "video/mp4", {});
+    TEST_CHECK(facts.width == 160U && facts.height == 90U);
+    TEST_CHECK(facts.videoCodec == luciole::InternedText("h264") && facts.audioCodec == luciole::InternedText("aac"));
+    // "16:9" rounds to the nearest milli.
+    TEST_CHECK(facts.frameRateMilli == 25'000U && facts.aspectRatioPerMille == 1'778U);
+    TEST_CHECK(facts.pixelFormat == luciole::InternedText("yuv420p") && facts.colorSpace);
+    TEST_CHECK(facts.durationMicros && facts.bitsPerSecond);
+    // The parser accepts the fields ffprobe emits, including tags, and rejects anything else.
+    const auto parsed = luciole::parseMediaFacts(
+        R"({"format": {"duration": "5.5", "bit_rate": "128000",)"
+        R"("tags": {"artist": "Ada", "album": "Notes", "genre": "Test", "track": "3/12", "date": "2021-03-04"}},)"
+        R"("streams": [)"
+        R"({"codec_type": "video", "codec_name": "h264", "width": "320", "height": "240",)"
+        R"("avg_frame_rate": "30000/1001", "display_aspect_ratio": "4:3", "pix_fmt": "yuv420p", "color_space": "bt709"},)"
+        R"({"codec_type": "audio", "codec_name": "aac"}]})"
+    );
+    TEST_CHECK(parsed.durationMicros == 5'500'000U && parsed.bitsPerSecond == 128'000U);
+    TEST_CHECK(parsed.artist == "Ada" && parsed.album == "Notes");
+    TEST_CHECK(parsed.genre == "Test" && parsed.track == 3U && parsed.releaseYear == 2021U);
+    TEST_CHECK(
+        luciole::parseMediaFacts(
+            R"({"format": {"bit_rate": "5000000"}, "streams": [{"codec_type": "audio", "codec_name": "aac"}]})"
+        )
+            .bitsPerSecond
+        == 5'000'000U
+    );
+    // VFR fractions parse like the preview does, rounded to its three decimals.
+    const auto vfr = luciole::parseMediaFacts(
+        R"({"streams": [{"codec_type": "video", "codec_name": "h264",)"
+        R"("avg_frame_rate": "112680000/1879957"}, {"codec_type": "audio", "codec_name": "aac"}]})"
+    );
+    TEST_CHECK(vfr.frameRateMilli == 59'938U);
+    const auto rate = [](const std::string& fraction) {
+      return luciole::parseMediaFacts(R"({"streams":[{"codec_type":"video","avg_frame_rate":")" + fraction + R"("}]})")
+          .frameRateMilli;
+    };
+    TEST_CHECK(rate("1000000/1") == 1'000'000'000U);
+    TEST_CHECK(!rate("1000001/1"));
+    TEST_CHECK(!rate("18446744073709552/100000"));
+    TEST_CHECK(!rate("25/1x"));
+    const auto malformed = luciole::parseMediaFacts(
+        R"({"format":{"duration":"12x","bit_rate":-4294967295,"tags":{"track":"3x","artist":" "}},)"
+        R"("streams":[{"codec_type":"video","codec_name":"h264","display_aspect_ratio":"0:1","avg_frame_rate":"24x/1"}]})"
+    );
+    TEST_CHECK(malformed.videoCodec == luciole::InternedText("h264"));
+    TEST_CHECK(!malformed.durationMicros && !malformed.bitsPerSecond && !malformed.track);
+    TEST_CHECK(
+        !malformed.artist && !malformed.frameRateMilli && !malformed.aspectRatioPerMille && !malformed.aspectRatio
+    );
+    // A later 0/0 timecode stream must not erase the first stream's rate.
+    const auto timed = luciole::parseMediaFacts(
+        R"({"streams": [{"codec_type": "video", "codec_name": "h264", "avg_frame_rate": "30000/1001"},)"
+        R"({"codec_type": "video", "codec_name": "tmcd", "avg_frame_rate": "0/0",)"
+        R"("disposition": {"attached_pic": 0}}]})"
+    );
+    TEST_CHECK(timed.frameRateMilli == 29'970U);
+    TEST_CHECK(luciole::parseMediaFacts("not json") == luciole::EntryMedia{});
+    // Hand-built JPEGs whose EXIF carries orientation 6 and a DateTimeOriginal. EXIF carries no zone, so the stored
+    // wall time must come back exactly; pinning Paris makes July observe DST and March standard time.
+    const auto exifJpeg = [](const std::string& datetime) {
+      std::vector<std::uint8_t> tiff;
+      const auto push16 = [&tiff](std::uint16_t value) {
+        tiff.push_back(static_cast<std::uint8_t>(value & 0xFFU));
+        tiff.push_back(static_cast<std::uint8_t>(value >> 8));
+      };
+      const auto push32 = [&tiff](std::uint32_t value) {
+        for (auto shift = 0U; shift < 32U; shift += 8U) {
+          tiff.push_back(static_cast<std::uint8_t>((value >> shift) & 0xFFU));
+        }
+      };
+      const auto exifIfd = 8 + 2 + 2 * 12 + 4; // IFD0 with two entries and its next-IFD word.
+      tiff.insert(tiff.end(), {'I', 'I'});
+      push16(42);
+      push32(8);
+      push16(2); // Two IFD0 entries.
+      push16(0x0112);
+      push16(3);
+      push32(1);
+      push16(6);
+      push16(0); // Orientation 6, inline SHORT.
+      push16(0x8769);
+      push16(4);
+      push32(1);
+      push32(exifIfd);
+      push32(0); // No further IFD.
+      push16(1); // One EXIF IFD entry.
+      push16(0x9003);
+      push16(2);
+      push32(datetime.size() + 1);
+      push32(exifIfd + 2 + 12);
+      for (const auto character : datetime) {
+        tiff.push_back(static_cast<std::uint8_t>(character));
+      }
+      tiff.push_back(0);
+      std::vector<std::uint8_t> jpeg{0xFF, 0xD8, 0xFF, 0xE1};
+      const std::size_t segment = 2 + 6 + tiff.size();
+      jpeg.push_back(static_cast<std::uint8_t>(segment >> 8));
+      jpeg.push_back(static_cast<std::uint8_t>(segment & 0xFFU));
+      jpeg.insert(jpeg.end(), {'E', 'x', 'i', 'f', 0, 0});
+      jpeg.insert(jpeg.end(), tiff.begin(), tiff.end());
+      return jpeg;
+    };
+    // The column renders through g_date_time_new_from_unix_local, so the reader must agree with GLib's local view.
+    const auto localEpoch = [](int year, int month, int day, int hour, int minute, int second) {
+      const std::unique_ptr<GDateTime, decltype(&g_date_time_unref)> date(
+          g_date_time_new_local(year, month, day, hour, minute, second), &g_date_time_unref
+      );
+      return date ? static_cast<std::uint64_t>(g_date_time_to_unix(date.get())) : 0U;
+    };
+    g_setenv("TZ", "Europe/Paris", 1);
+    ::tzset();
+    TEST_CHECK(luciole::readPhotoDate(exifJpeg("2021:07:01 14:30:07")) == localEpoch(2021, 7, 1, 14, 30, 7));
+    const auto exif = exifJpeg("2021:03:04 05:06:07");
+    TEST_CHECK(luciole::readPhotoDate(exif) == localEpoch(2021, 3, 4, 5, 6, 7));
+    TEST_CHECK(!luciole::readPhotoDate(std::span(exif).first(40)));
+    TEST_CHECK(!luciole::readPhotoDate(exifJpeg("2021:02:29 05:06:07")));
+    TEST_CHECK(!luciole::readPhotoDate(exifJpeg("2021:03:4x 05:06:07")));
+    auto shortSegment = exif;
+    shortSegment[5] -= 20; // The date bytes are outside the declared APP1 segment.
+    TEST_CHECK(!luciole::readPhotoDate(shortSegment));
+    // The worker reports a decodable photograph's facts to the columns.
+    const auto photo = root / "photo.jpg";
+    const GioPtr<GdkPixbuf> pixels(gdk_pixbuf_new(GDK_COLORSPACE_RGB, false, 8, 64, 32));
+    gdk_pixbuf_fill(pixels.get(), 0x336699ff);
+    TEST_CHECK(gdk_pixbuf_save(pixels.get(), photo.c_str(), "jpeg", nullptr, nullptr));
+    std::ifstream saved(photo, std::ios::binary);
+    std::vector<char> jpeg{std::istreambuf_iterator<char>(saved), {}};
+    jpeg.insert(jpeg.begin() + 2, exif.begin() + 2, exif.end());
+    std::ofstream(photo, std::ios::binary).write(jpeg.data(), static_cast<std::streamsize>(jpeg.size()));
+    facts = luciole::probeEntryMediaFacts(photo.native(), "image/jpeg", {});
+    TEST_CHECK(facts.width == 64U && facts.height == 32U && facts.orientation == 6U);
+    TEST_CHECK(facts.photoDateSeconds == localEpoch(2021, 3, 4, 5, 6, 7));
+    // Vector and damaged sources go through the same worker.
+    facts = luciole::probeEntryMediaFacts((root / "vector.svg").native(), "image/svg+xml", {});
+    TEST_CHECK(facts.width && facts.height);
+    std::ofstream(root / "broken.jpg") << "not an image";
+    TEST_CHECK(
+        luciole::probeEntryMediaFacts((root / "broken.jpg").native(), "image/jpeg", {}) == luciole::EntryMedia{}
+    );
+  }
+
   struct PathOverride {
     std::string original = std::getenv("PATH");
     ~PathOverride() { ::setenv("PATH", original.c_str(), 1); }
   };
   void lifecycleChecks(const fs::path& root) {
-    const auto path = root / "clip café\n.mp4";
+    // The stamp-keyed cache answers repeats of an already probed file state without a provider; the choreography
+    // below observes provider invocations, so it needs a state nothing earlier has probed.
+    const auto path = root / "lifecycle café\n.mp4";
+    fs::copy_file(root / "clip café\n.mp4", path);
     const auto video = entry(path, "video/mp4");
     const auto svg = entry(root / "vector.svg", "image/svg+xml");
     const auto bin = root / "bin";
@@ -491,6 +681,7 @@ int main(int argc, char** argv) {
   nativeFactsChecks(root);
   symbolicLinkChecks(root);
   mediaChecks(root);
+  columnChecks(root);
   lifecycleChecks(root);
   fs::remove_all(root);
   std::println("preview metadata checks passed");

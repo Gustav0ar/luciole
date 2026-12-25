@@ -29,6 +29,7 @@
 #include <sys/sysmacros.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace {
   using namespace std::chrono_literals;
@@ -1316,6 +1317,323 @@ namespace {
     TEST_CHECK(session.snapshot().status == DirectoryStatus::Cancelled && pending.metadataPending);
   }
 
+  void testMediaFacts(Pump& pump) {
+    Fixture fixture;
+    fixture.write("song.mp3", "audio");
+    fixture.write("notes.txt", "text");
+    std::atomic<int> probes = 0;
+    DirectorySession session(
+        0, {}, {}, [&probes](const std::string& path, const std::string&, const luciole::CancelToken&) {
+          ++probes;
+          if (path.ends_with(".mp3")) {
+            return luciole::EntryMedia{.durationMicros = 12'000'000U, .bitsPerSecond = 128'000U};
+          }
+          return luciole::EntryMedia{};
+        }
+    );
+    session.open(fixture.location());
+    ready(pump, session);
+    const auto initial = session.snapshot().entries;
+    TEST_CHECK(!initial.isCatalogue() && initial.size() == 2);
+    const auto indexOf = [](const luciole::DirectoryEntries& entries, const std::string& name) {
+      for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries.brief(i).name == name) {
+          return i;
+        }
+      }
+      throw std::runtime_error("missing entry");
+    };
+    const auto song = indexOf(initial, "song.mp3"), notes = indexOf(initial, "notes.txt");
+    // A visible media column requests the Media bit; the probed facts publish through an overlay.
+    pump.until([&] {
+      session.requestMetadata(song, initial.brief(song).id, luciole::EntryDetails::Media);
+      const auto* known = session.snapshot().entries.known(song);
+      return known && (known->queriedDetails & luciole::EntryDetails::Media) != 0;
+    });
+    const auto* facts = session.snapshot().entries.known(song);
+    TEST_CHECK(facts->media && facts->media->durationMicros == 12'000'000U && facts->media->bitsPerSecond == 128'000U);
+    TEST_CHECK(probes.load() == 1);
+    // A non-media file answers as a completed unknown without invoking the probe.
+    pump.until([&] {
+      session.requestMetadata(notes, initial.brief(notes).id, luciole::EntryDetails::Media);
+      const auto* known = session.snapshot().entries.known(notes);
+      return known && (known->queriedDetails & luciole::EntryDetails::Media) != 0;
+    });
+    TEST_CHECK(!session.snapshot().entries.known(notes)->media);
+    TEST_CHECK(probes.load() == 1);
+    // Changing the file retires its retained facts; the next request probes again.
+    fixture.write("song.mp3", "longer audio data");
+    session.refresh();
+    ready(pump, session);
+    const auto rescanned = session.snapshot().entries;
+    const auto rescannedSong = indexOf(rescanned, "song.mp3");
+    pump.until([&] {
+      session.requestMetadata(rescannedSong, rescanned.brief(rescannedSong).id, luciole::EntryDetails::Media);
+      const auto* known = session.snapshot().entries.known(rescannedSong);
+      return known && known->media && known->media->durationMicros == 12'000'000U;
+    });
+    TEST_CHECK(probes.load() == 2);
+    // A catalogue listing reuses the retained fact without probing again. Small folders stay eager by design,
+    // so the catalogue phase needs more than 512 names.
+    for (int i = 0; i < 600; ++i) {
+      fixture.write(std::format("pad{}", i));
+    }
+    session.setCatalogueEnabled(true);
+    session.refresh();
+    pump.until([&] { return session.snapshot().entries.isCatalogue(); });
+    const auto listed = session.snapshot().entries;
+    const auto listedSong = indexOf(listed, "song.mp3");
+    pump.until([&] {
+      session.requestMetadata(listedSong, listed.brief(listedSong).id, luciole::EntryDetails::Media);
+      const auto* known = session.snapshot().entries.known(listedSong);
+      return known && (known->queriedDetails & luciole::EntryDetails::Media) != 0;
+    });
+    TEST_CHECK(session.snapshot().entries.known(listedSong)->media->bitsPerSecond == 128'000U);
+    TEST_CHECK(probes.load() == 2);
+    // Search results reuse the listing's facts; the rest answers Unknown.
+    luciole::DirectorySnapshot search;
+    search.location = fixture.location();
+    search.status = DirectoryStatus::Ready;
+    auto searchSong = *session.snapshot().entries.known(listedSong);
+    searchSong.media = nullptr;
+    searchSong.queriedDetails = 0;
+    luciole::DirectoryEntry deep;
+    deep.place = luciole::EntryPlace(luciole::Location::fromPath((fixture.path / "sub" / "deep.mp4").native()));
+    deep.name = "deep.mp4";
+    deep.type = luciole::FileType::Regular;
+    search.entries = std::vector<luciole::DirectoryEntry>{searchSong, deep};
+    const auto projected = session.withSearchMedia(search);
+    const auto projectedSong = indexOf(projected.entries, "song.mp3");
+    const auto projectedDeep = indexOf(projected.entries, "deep.mp4");
+    TEST_CHECK(projected.entries.known(projectedSong)->media->durationMicros == 12'000'000U);
+    TEST_CHECK((projected.entries.known(projectedSong)->queriedDetails & luciole::EntryDetails::Media) != 0);
+    TEST_CHECK(!projected.entries.known(projectedDeep)->media);
+    TEST_CHECK((projected.entries.known(projectedDeep)->queriedDetails & luciole::EntryDetails::Media) != 0);
+  }
+
+  // Refresh retries empty probes but retains successful facts until the file changes.
+  void testMediaFactsLifecycle(Pump& pump, std::string_view part) {
+    Fixture fixture;
+    fixture.write("song.mp3", "audio");
+    std::atomic<int> probes = 0;
+    DirectorySession session(0, {}, {}, [&, part](const std::string&, const std::string&, const luciole::CancelToken&) {
+      const auto attempt = ++probes;
+      if (part == "retry" && attempt == 1) {
+        return luciole::EntryMedia{};
+      }
+      return luciole::EntryMedia{.track = static_cast<std::uint64_t>(attempt)};
+    });
+    const auto song = [&session] -> const luciole::DirectoryEntry* {
+      const auto& entries = session.snapshot().entries;
+      for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries.brief(i).name == "song.mp3") {
+          session.requestMetadata(i, entries.brief(i).id, luciole::EntryDetails::Media);
+          return entries.known(i);
+        }
+      }
+      return nullptr;
+    };
+    const auto resolved = [&](std::uint64_t track) {
+      pump.until([&] {
+        const auto* entry = song();
+        return entry && entry->media && entry->media->track == track;
+      });
+    };
+    session.open(fixture.location());
+    ready(pump, session);
+    if (part == "retry") {
+      pump.until([&] {
+        const auto* entry = song();
+        return entry && (entry->queriedDetails & luciole::EntryDetails::Media) != 0;
+      });
+      TEST_CHECK(!song()->media && probes.load() == 1);
+      session.refresh();
+      ready(pump, session);
+      resolved(2);
+      TEST_CHECK(probes.load() == 2);
+      return;
+    }
+    resolved(1);
+    if (part == "rescan") {
+      // A changed listing publishes unchanged files with their facts, so a media sort never collapses.
+      bool lost = false;
+      session.setChangedCallback([&] {
+        const auto& entries = session.snapshot().entries;
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+          lost = lost || (entries.brief(i).name == "song.mp3" && !entries[i].media);
+        }
+      });
+      fixture.write("other.txt");
+      pump.until([&] { return session.snapshot().entries.size() == 2; });
+      session.setChangedCallback({});
+      TEST_CHECK(!lost && probes.load() == 1);
+    } else if (part == "stop") {
+      // Stop ends the pipeline; a later refresh starts it again.
+      session.cancel();
+      fixture.write("song.mp3", "longer audio");
+      session.refresh();
+      ready(pump, session);
+      resolved(2);
+    } else {
+      // A catalogue re-queries facts in place; new contents retire the old answer.
+      for (int i = 0; i < 600; ++i) {
+        fixture.write(std::format("pad{}", i));
+      }
+      session.setCatalogueEnabled(true);
+      session.refresh();
+      pump.until([&] { return session.snapshot().entries.isCatalogue(); });
+      resolved(1);
+      fixture.write("song.mp3", "longer audio");
+      resolved(2);
+    }
+  }
+
+  void testPendingMediaReplacement(Pump& pump) {
+    Fixture fixture;
+    fixture.write("song.mp3");
+    fixture.write("picture", "plain words\n");
+    std::atomic<bool> started = false, release = false;
+    DirectorySession session(0, {}, {}, [&](const std::string& path, const std::string&, const luciole::CancelToken&) {
+      if (path.ends_with("song.mp3")) {
+        started = true;
+        release.wait(false);
+        return luciole::EntryMedia{.track = 1};
+      }
+      return luciole::EntryMedia{.width = 64};
+    });
+    session.open(fixture.location());
+    ready(pump, session);
+    TEST_CHECK(entry(session, "picture").contentType == "text/plain");
+    const auto request = [&] {
+      const auto& entries = session.snapshot().entries;
+      for (std::size_t i = 0; i < entries.size(); ++i) {
+        session.requestMetadata(i, entries.brief(i).id, luciole::EntryDetails::Media);
+      }
+    };
+    request();
+    pump.until([&] { return started.load(); });
+    // Replace the non-media row while its batch is waiting for the song.
+    fixture.write("picture", std::string("\x89PNG\r\n\x1a\n", 8) + std::string(64, '\0'));
+    session.refresh();
+    ready(pump, session);
+    TEST_CHECK(entry(session, "picture").contentType == "image/png");
+    release = true;
+    release.notify_one();
+    pump.until([&] { return entry(session, "song.mp3").media != nullptr; });
+    request();
+    pump.until([&] { return entry(session, "picture").media != nullptr; });
+    TEST_CHECK(entry(session, "picture").media->width == 64);
+  }
+
+  void testMediaFactsUnderChurn(Pump& pump) {
+    Fixture fixture;
+    fixture.write("song.mp3", "audio");
+    fixture.write("notes.txt", "text");
+    std::atomic<int> probes = 0;
+    DirectorySession session(
+        0, {}, {}, [&probes](const std::string& path, const std::string&, const luciole::CancelToken&) {
+          ++probes;
+          if (path.ends_with(".mp3")) {
+            return luciole::EntryMedia{.durationMicros = 12'000'000U, .bitsPerSecond = 128'000U};
+          }
+          return luciole::EntryMedia{};
+        }
+    );
+    session.open(fixture.location());
+    ready(pump, session);
+    // Sustained monitor events keep dirty true while rescans replace the listing; media facts must still resolve.
+    std::atomic<bool> storming = true;
+    std::thread storm([&] {
+      for (int tick = 0; tick < 250 && storming.load(); ++tick) {
+        fixture.write(std::format("churn{}", tick % 6));
+        std::this_thread::sleep_for(10ms);
+      }
+      storming.store(false);
+    });
+    const auto resolve = [&](const std::string& name) -> std::optional<std::size_t> {
+      const auto& entries = session.snapshot().entries;
+      for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries.brief(i).name == name) {
+          return i;
+        }
+      }
+      return std::nullopt;
+    };
+    pump.until([&] {
+      for (const auto* const name : {"song.mp3", "notes.txt"}) {
+        if (const auto index = resolve(name)) {
+          session.requestMetadata(*index, session.snapshot().entries.brief(*index).id, luciole::EntryDetails::Media);
+        }
+      }
+      const auto song = resolve("song.mp3");
+      const auto notes = resolve("notes.txt");
+      const auto* songEntry = song ? session.snapshot().entries.known(*song) : nullptr;
+      const auto* notesEntry = notes ? session.snapshot().entries.known(*notes) : nullptr;
+      return songEntry
+          && notesEntry
+          && (songEntry->queriedDetails & luciole::EntryDetails::Media) != 0
+          && (notesEntry->queriedDetails & luciole::EntryDetails::Media) != 0;
+    });
+    storming.store(false);
+    storm.join();
+    TEST_CHECK(probes.load() >= 1);
+    const auto song = resolve("song.mp3");
+    const auto* songEntry = session.snapshot().entries.known(*song);
+    TEST_CHECK(songEntry->media && songEntry->media->durationMicros == 12'000'000U);
+  }
+
+  void testMediaPublicationCoalescing(Pump& pump) {
+    Fixture fixture;
+    constexpr int files = 80;
+    for (int i = 0; i < files; ++i) {
+      fixture.write(std::format("track{}.mp3", i), "audio");
+    }
+    DirectorySession session(0, {}, {}, [](const std::string&, const std::string&, const luciole::CancelToken&) {
+      return luciole::EntryMedia{.durationMicros = 5'000'000U, .bitsPerSecond = 128'000U};
+    });
+    session.open(fixture.location());
+    ready(pump, session);
+    int publications = 0;
+    int lastResolved = 0;
+    session.setChangedCallback([&] {
+      int resolved = 0;
+      const auto& entries = session.snapshot().entries;
+      for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto* known = entries.known(i);
+        if (known && (known->queriedDetails & luciole::EntryDetails::Media) != 0) {
+          ++resolved;
+        }
+      }
+      if (resolved != lastResolved) {
+        lastResolved = resolved;
+        ++publications;
+      }
+    });
+    const auto entries = session.snapshot().entries;
+    std::vector<std::size_t> indexes;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+      if (entries.brief(i).name.ends_with(".mp3")) {
+        indexes.push_back(i);
+      }
+    }
+    TEST_CHECK(indexes.size() == files);
+    for (const auto index : indexes) {
+      const auto id = session.snapshot().entries.brief(index).id;
+      session.requestMetadata(index, id, luciole::EntryDetails::Media);
+    }
+    pump.until([&] {
+      return std::ranges::all_of(indexes, [&](std::size_t index) {
+        const auto* known = session.snapshot().entries.known(index);
+        return known && (known->queriedDetails & luciole::EntryDetails::Media) != 0;
+      });
+    });
+    TEST_CHECK(publications >= 1);
+    TEST_CHECK(publications < files / 8);
+    const auto* known = session.snapshot().entries.known(indexes.front());
+    TEST_CHECK(known && known->media && known->media->durationMicros == 5'000'000U);
+    session.setChangedCallback({});
+  }
+
   void testCatalogueContinuity() {
     Fixture fixture;
     for (int i = 0; i < 600; ++i) {
@@ -2109,6 +2427,13 @@ int main() {
     testDeferredSniffing(pump);
     testBrowseCatalogue(pump);
     testCatalogueContinuity();
+    testMediaFacts(pump);
+    for (const auto* part : {"rescan", "retry", "stop", "edit"}) {
+      testMediaFactsLifecycle(pump, part);
+    }
+    testPendingMediaReplacement(pump);
+    testMediaFactsUnderChurn(pump);
+    testMediaPublicationCoalescing(pump);
     std::println("directory session checks passed");
     return 0;
   } catch (const std::exception& error) {

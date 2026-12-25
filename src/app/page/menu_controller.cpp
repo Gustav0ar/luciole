@@ -63,6 +63,27 @@ namespace {
   ContextMenuControlEntry openInEntry() {
     return {.id = OpenIn, .label = i18n::tr("actions.menu.open-in"), .hasSubmenu = true, .glyph = "folders"};
   }
+  // Media columns grouped under their kind; the columns and sort menus share it so both stay in step.
+  struct MediaColumnGroup {
+    std::string_view labelKey;
+    std::vector<luciole::DetailsColumn> columns;
+  };
+  const std::vector<MediaColumnGroup> kMediaColumnGroups{
+      {"view.column.group-image",
+       {luciole::DetailsColumn::DatePhotographed, luciole::DetailsColumn::Dimensions, luciole::DetailsColumn::Height,
+        luciole::DetailsColumn::Orientation, luciole::DetailsColumn::Width}},
+      {"view.column.group-audio",
+       {luciole::DetailsColumn::Album, luciole::DetailsColumn::Artist, luciole::DetailsColumn::AudioCodec,
+        luciole::DetailsColumn::BitRate, luciole::DetailsColumn::Duration, luciole::DetailsColumn::Genre,
+        luciole::DetailsColumn::ReleaseYear, luciole::DetailsColumn::Track}},
+      {"view.column.group-video",
+       {luciole::DetailsColumn::AspectRatio, luciole::DetailsColumn::AudioCodec, luciole::DetailsColumn::BitRate,
+        luciole::DetailsColumn::ColorSpace, luciole::DetailsColumn::Dimensions, luciole::DetailsColumn::Duration,
+        luciole::DetailsColumn::FrameRate, luciole::DetailsColumn::Height, luciole::DetailsColumn::PixelFormat,
+        luciole::DetailsColumn::VideoCodec, luciole::DetailsColumn::Width}}
+  };
+  // Group rows in the grouped sort menu; outside the action id range so menu dispatch ignores them.
+  constexpr int kMediaSortGroupBase = 301;
 
   // Appends a separator unless `entries` is empty or already ends with one.
   void addSeparator(std::vector<ContextMenuControlEntry>& entries) {
@@ -1010,10 +1031,15 @@ void MenuController::openToolbarMenu(const LayoutRect& anchor, luciole::ToolbarI
 }
 
 void MenuController::openColumnsMenu(const LayoutRect& anchor, std::optional<luciole::DetailsColumn> column) {
+  // The filesystem columns stay flat; the media columns group under their kind.
+  const auto isMedia = [](luciole::DetailsColumn candidate) { return candidate >= luciole::DetailsColumn::Dimensions; };
   std::vector<ContextMenuControlEntry> entries{
       {.label = i18n::tr("common.name"), .enabled = false, .checkmark = true, .toggleState = 1, .glyph = "text-caption"}
   };
   for (const auto candidate : m_columns.columnOrder()) {
+    if (isMedia(candidate)) {
+      continue;
+    }
     entries.push_back(
         {.id = static_cast<int>(candidate) + 1,
          .label = i18n::tr(luciole::detailsColumnLabelKey(candidate)),
@@ -1036,6 +1062,15 @@ void MenuController::openColumnsMenu(const LayoutRect& anchor, std::optional<luc
        .glyph = "eye"}
   );
   const int left = Style::rtl() ? 1 : -1;
+  const auto& groups = kMediaColumnGroups;
+  std::vector<std::size_t> groupRows;
+  entries.push_back({.label = "", .separator = true});
+  for (std::size_t index = 0; index < groups.size(); ++index) {
+    groupRows.push_back(entries.size());
+    entries.push_back(
+        {.id = 201 + static_cast<int>(index), .label = i18n::tr(groups[index].labelKey), .hasSubmenu = true}
+    );
+  }
   if (column) {
     entries.push_back({.label = "", .separator = true});
     entries.push_back(
@@ -1071,38 +1106,63 @@ void MenuController::openColumnsMenu(const LayoutRect& anchor, std::optional<luc
        .enabled = m_columns.columnWidths() != luciole::kDefaultDetailsColumnWidths,
        .glyph = "clear-all"}
   );
+  const auto toggleColumns = [this](int id) {
+    auto visibility = m_columns.columnVisibility();
+    if (id >= 1 && id <= static_cast<int>(luciole::kDetailsColumnCount)) {
+      auto& flag = luciole::detailsColumnFlag(visibility, static_cast<luciole::DetailsColumn>(id - 1));
+      flag = !flag;
+    } else if (id == 100) {
+      visibility = luciole::allDetailsColumns();
+    } else if (id == 106) {
+      visibility = {};
+    }
+    m_columns.setDetailsColumnVisibility(visibility);
+    m_page.focusFileList();
+  };
   showContextMenu(
       std::move(entries),
-      [this, column, left, widthIndex](int id) {
+      [this, column, left, widthIndex, toggleColumns](int id) {
         if (id == 104 || id == 105) {
           auto widths = id == 105 ? luciole::kDefaultDetailsColumnWidths : m_columns.columnWidths();
           widths[widthIndex] = luciole::kDefaultDetailsColumnWidths[widthIndex];
           m_columns.setDetailsColumnWidths(widths);
+          m_page.focusFileList();
         } else if ((id == 101 || id == 102) && column) {
           if (const auto order = m_columns.movedColumnOrder(*column, id == 101 ? left : -left)) {
             m_columns.setDetailsColumnOrder(*order);
           }
+          m_page.focusFileList();
         } else if (id == 103) {
           m_columns.setDetailsColumnOrder(luciole::kDefaultDetailsColumnOrder);
+          m_page.focusFileList();
         } else {
-          auto visibility = m_columns.columnVisibility();
-          if (id >= 1 && id <= static_cast<int>(luciole::kDetailsColumnCount)) {
-            auto& flag = luciole::detailsColumnFlag(visibility, static_cast<luciole::DetailsColumn>(id - 1));
-            flag = !flag;
-          } else if (id == 100) {
-            visibility = luciole::allDetailsColumns();
-          } else if (id == 106) {
-            visibility = {};
-          }
-          m_columns.setDetailsColumnVisibility(visibility);
+          toggleColumns(id);
         }
-        m_page.focusFileList();
       },
       anchor
   );
+  // Each group row fills its submenu when it opens, reading the current visibility then.
+  for (std::size_t index = 0; index < groups.size(); ++index) {
+    const auto& columns = groups[index].columns;
+    m_submenus.attach(groupRows[index], 201 + static_cast<int>(index), [this, columns, toggleColumns] {
+      std::vector<ContextMenuControlEntry> submenu;
+      submenu.reserve(columns.size());
+      for (const auto candidate : columns) {
+        submenu.push_back(
+            {.id = static_cast<int>(candidate) + 1,
+             .label = i18n::tr(luciole::detailsColumnLabelKey(candidate)),
+             .checkmark = true,
+             .toggleState = luciole::detailsColumnVisible(m_columns.columnVisibility(), candidate) ? 1 : 0,
+             .glyph = std::string(luciole::detailsColumnGlyph(candidate))}
+        );
+      }
+      m_submenus.show(std::move(submenu), toggleColumns, 264.0F);
+    });
+  }
 }
 
-std::vector<ContextMenuControlEntry> MenuController::sortEntries(const luciole::ActionRequest& request) const {
+std::vector<ContextMenuControlEntry>
+MenuController::sortEntries(const luciole::ActionRequest& request, const bool groupMedia) const {
   std::vector<ContextMenuControlEntry> entries;
   const auto add = [&](Action action, bool radio) { entries.push_back(actionEntry(action, request, radio)); };
   for (const auto action :
@@ -1110,6 +1170,25 @@ std::vector<ContextMenuControlEntry> MenuController::sortEntries(const luciole::
         Action::SortCreated, Action::SortOwner, Action::SortGroup, Action::SortPermissions, Action::SortLocation,
         Action::SortItems}) {
     add(action, true);
+  }
+  addSeparator(entries);
+  if (groupMedia) {
+    for (std::size_t index = 0; index < kMediaColumnGroups.size(); ++index) {
+      entries.push_back(
+          {.id = kMediaSortGroupBase + static_cast<int>(index),
+           .label = i18n::tr(kMediaColumnGroups[index].labelKey),
+           .hasSubmenu = true}
+      );
+    }
+  } else {
+    for (const auto action :
+         {Action::SortDimensions, Action::SortDuration, Action::SortBitRate, Action::SortAudioCodec,
+          Action::SortVideoCodec, Action::SortDatePhotographed, Action::SortWidth, Action::SortHeight,
+          Action::SortOrientation, Action::SortAlbum, Action::SortArtist, Action::SortGenre, Action::SortReleaseYear,
+          Action::SortTrack, Action::SortAspectRatio, Action::SortColorSpace, Action::SortFrameRate,
+          Action::SortPixelFormat}) {
+      add(action, true);
+    }
   }
   addSeparator(entries);
   add(Action::Ascending, true);
@@ -1170,7 +1249,42 @@ void MenuController::showActionMenu(
 
 void MenuController::openSortMenu(std::optional<LayoutRect> anchor) {
   const auto request = m_page.actionRequest(false);
-  showActionMenu(sortEntries(request), request, !anchor.has_value(), anchor);
+  auto entries = sortEntries(request, true);
+  // Without an anchor, showActionMenu prepends Menu Back and a separator, shifting every row by two.
+  const std::size_t offset = anchor.has_value() ? 0 : 2;
+  std::vector<std::pair<std::size_t, int>> submenus;
+  for (std::size_t row = 0; row < entries.size(); ++row) {
+    if (entries[row].hasSubmenu) {
+      submenus.emplace_back(row, entries[row].id);
+    }
+  }
+  showActionMenu(std::move(entries), request, !anchor.has_value(), anchor);
+  if (!m_menu) {
+    return;
+  }
+  for (const auto& [row, id] : submenus) {
+    const auto& columns = kMediaColumnGroups[static_cast<std::size_t>(id - kMediaSortGroupBase)].columns;
+    m_submenus.attach(row + offset, id, [this, request, columns] {
+      std::vector<ContextMenuControlEntry> submenu;
+      submenu.reserve(columns.size());
+      for (const auto column : columns) {
+        submenu.push_back(actionEntry(luciole::sortFieldAction(luciole::detailsColumnSort(column)), request, true));
+      }
+      m_submenus.show(
+          std::move(submenu),
+          [this, request](int actionId) {
+            const auto action = luciole::ActionRegistry::fromMenuId(actionId);
+            if (!action) {
+              return;
+            }
+            m_page.closePopup();
+            m_page.dispatchAction(*action, request);
+            m_page.focusFileList();
+          },
+          264.0F
+      );
+    });
+  }
 }
 
 void MenuController::openSelectionMenu() {

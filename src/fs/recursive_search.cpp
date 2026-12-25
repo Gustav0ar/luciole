@@ -265,6 +265,8 @@ struct luciole::RecursiveSearch::State : std::enable_shared_from_this<State> {
         .contentType = readContentType(info),
         .details = readEntryMetadata(info)
     };
+    // Results are never probed; DirectorySession::withSearchMedia adds facts its listing already has.
+    entry.queriedDetails |= EntryDetails::Media;
     entry.setDisplayName(std::move(displayName));
     entry.setParentDisplayName(parentName.get());
     entry.setIdentity(readFileIdentity(info));

@@ -25,19 +25,26 @@ struct luciole::DirectoryTree::Node {
   bool started = false;
   bool stale = false;
   bool staleMetadata = false;
-  Node(DirectoryEntry value, std::shared_ptr<EntryId> next)
+  Node(DirectoryEntry value, std::shared_ptr<EntryId> next, const DirectorySession::MediaFactsCheck& mediaFacts)
       : entry(std::move(value)), ids(std::make_shared<Ids>(Ids{{}, std::move(next)})),
-        session(maxChildren, [ids = ids](const DirectoryEntry& child) { return ids->resolve(child); }) {}
+        session(
+            maxChildren, [ids = ids](const DirectoryEntry& child) { return ids->resolve(child); }, {}, mediaFacts
+        ) {}
 };
 
 luciole::DirectoryTree::DirectoryTree(DirectoryModel& model, bool foldersOnly)
     : m_model(model), m_foldersOnly(foldersOnly) {}
+luciole::DirectoryTree::DirectoryTree(
+    DirectoryModel& model, DirectorySession::MediaFactsCheck mediaFacts, bool foldersOnly
+)
+    : m_model(model), m_foldersOnly(foldersOnly), m_mediaFacts(std::move(mediaFacts)) {}
 luciole::DirectoryTree::~DirectoryTree() { clear(); }
 void luciole::DirectoryTree::clear() {
   for (auto& [uri, node] : m_nodes) {
     node->session.setChangedCallback({});
   }
   m_nodes.clear();
+  m_childOwners.clear();
   m_rejected.reset();
 }
 void luciole::DirectoryTree::releaseLocation(const Location& root) {
@@ -130,7 +137,7 @@ bool luciole::DirectoryTree::expand(EntryId id) {
     return false;
   }
   m_rejected.reset();
-  auto node = std::make_unique<Node>(entry, m_nextId);
+  auto node = std::make_unique<Node>(entry, m_nextId, m_mediaFacts);
   node->session.setUpdatesDeferred(m_updatesDeferred);
   node->session.setChangedCallback([this] {
     syncBranchPolling();
@@ -296,7 +303,22 @@ void luciole::DirectoryTree::refreshStale() {
     }
   }
 }
+
+bool luciole::DirectoryTree::requestMetadata(EntryId id, std::uint8_t details) {
+  const auto owner = m_childOwners.find(id);
+  if (owner == m_childOwners.end()) {
+    return false;
+  }
+  const auto node = m_nodes.find(owner->second.parent);
+  if (node == m_nodes.end()) {
+    return false;
+  }
+  node->second->session.requestMetadata(owner->second.index, id, details);
+  return true;
+}
+
 void luciole::DirectoryTree::publish() {
+  m_childOwners.clear();
   auto snapshot = m_root;
   std::vector<DirectoryEntries> sources{m_root.entries};
   std::vector<DirectoryEntries::Index> rows;
@@ -336,6 +358,7 @@ void luciole::DirectoryTree::publish() {
         }
       }
       parents.emplace(child.id, entry.id);
+      m_childOwners.emplace(child.id, ChildOwner{entry.id, i});
       rows.push_back({source, i});
       self(self, child, depth + 1);
     }

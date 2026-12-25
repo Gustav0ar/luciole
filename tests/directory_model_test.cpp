@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <print>
 #include <stdexcept>
 #include <unordered_map>
@@ -431,6 +432,93 @@ namespace {
     TEST_CHECK(!data.entries.withDirectoryLinks({}).known(2)->linksToDirectory);
   }
 
+  void testMediaSort() {
+    DirectoryModel model;
+    auto audio = entry(1, "b-song");
+    audio.media = std::make_shared<const luciole::EntryMedia>(luciole::EntryMedia{
+        .durationMicros = 30'000'000U, .bitsPerSecond = 128'000U, .track = 7U, .album = "Later", .artist = "Zed"
+    });
+    auto video = entry(2, "a-clip");
+    video.media = std::make_shared<const luciole::EntryMedia>(luciole::EntryMedia{
+        .width = 640,
+        .height = 360,
+        .durationMicros = 10'000'000U,
+        .bitsPerSecond = 900'000U,
+        .frameRateMilli = 25'000U,
+        .aspectRatioPerMille = 1'777U,
+        .videoCodec = "h264",
+        .pixelFormat = "yuv420p"
+    });
+    auto small = entry(3, "c-icon");
+    small.media = std::make_shared<const luciole::EntryMedia>(
+        luciole::EntryMedia{.width = 32, .height = 32, .videoCodec = "png"}
+    );
+    auto photo = entry(5, "e-photo");
+    photo.media = std::make_shared<const luciole::EntryMedia>(
+        luciole::EntryMedia{.width = 32, .height = 32, .orientation = 6U, .photoDateSeconds = 1'700'000'000U}
+    );
+    auto unknown = entry(4, "d-note");
+    auto data = snapshot({unknown, photo, small, video, audio});
+    model.applySnapshot(data);
+    model.setSort({.field = SortField::Duration});
+    rows(model, {2, 1, 3, 4, 5});
+    model.setSort({.field = SortField::Duration, .descending = true});
+    // Unknown values stay last; their name ties follow the sort direction like every other tie.
+    rows(model, {1, 2, 5, 4, 3});
+    model.setSort({.field = SortField::Width});
+    rows(model, {3, 5, 2, 1, 4});
+    model.setSort({.field = SortField::FrameRate, .descending = true});
+    rows(model, {2, 5, 4, 3, 1});
+    model.setSort({.field = SortField::DatePhotographed});
+    rows(model, {5, 2, 1, 3, 4});
+    model.setSort({.field = SortField::Orientation});
+    rows(model, {5, 2, 1, 3, 4});
+    model.setSort({.field = SortField::Track});
+    rows(model, {1, 2, 3, 4, 5});
+    model.setSort({.field = SortField::Artist});
+    rows(model, {1, 2, 3, 4, 5});
+    model.setSort({.field = SortField::VideoCodec});
+    rows(model, {2, 3, 1, 4, 5});
+  }
+
+  void testDetailsColumnTables() {
+    for (const auto column : luciole::kDefaultDetailsColumnOrder) {
+      TEST_CHECK(!luciole::detailsColumnName(column).empty());
+      TEST_CHECK(!luciole::detailsColumnLabelKey(column).empty());
+      TEST_CHECK(!luciole::detailsColumnGlyph(column).empty());
+    }
+    for (const auto field : luciole::kColumnSortFields) {
+      TEST_CHECK(!luciole::sortFieldGlyph(field).empty());
+    }
+  }
+
+  void testMediaColumnText() {
+    auto value = entry(1, "clip.mp4");
+    value.queriedDetails = luciole::EntryDetails::Media;
+    TEST_CHECK(luciole::entryColumnText(value, luciole::DetailsColumn::Dimensions).empty());
+    TEST_CHECK(luciole::entryColumnText(value, luciole::DetailsColumn::BitRate).empty());
+    TEST_CHECK(luciole::entryColumnText(value, luciole::DetailsColumn::Orientation).empty());
+    TEST_CHECK(luciole::entryColumnText(value, luciole::DetailsColumn::DatePhotographed).empty());
+    value.queriedDetails = 0;
+    value.metadataPending = false;
+    TEST_CHECK(luciole::entryColumnText(value, luciole::DetailsColumn::Dimensions) == "Reading…");
+    value.queriedDetails = luciole::EntryDetails::Media;
+    value.media = std::make_shared<const luciole::EntryMedia>(luciole::EntryMedia{
+        .width = 1920U,
+        .height = 1080U,
+        .durationMicros = 5'000'000U,
+        .bitsPerSecond = 128'000U,
+        .orientation = 6U,
+        .album = "Record"
+    });
+    TEST_CHECK(luciole::entryColumnText(value, luciole::DetailsColumn::Dimensions) == "1920 × 1080");
+    TEST_CHECK(luciole::entryColumnText(value, luciole::DetailsColumn::Orientation) == "90° clockwise");
+    TEST_CHECK(luciole::entryColumnText(value, luciole::DetailsColumn::BitRate) == "128 kb/s");
+    TEST_CHECK(luciole::entryColumnText(value, luciole::DetailsColumn::Album) == "Record");
+    value.media = std::make_shared<const luciole::EntryMedia>(luciole::EntryMedia{.orientation = 1U});
+    TEST_CHECK(luciole::entryColumnText(value, luciole::DetailsColumn::Orientation).empty());
+  }
+
   void testSortAndMetadata() {
     DirectoryModel model;
     auto data = snapshot(
@@ -719,22 +807,37 @@ namespace {
     TEST_CHECK(
         (luciole::moveDetailsColumn(defaults, Column::Type, 1, {})
          == luciole::DetailsColumnOrder{
-             Column::Size, Column::Type, Column::Modified, Column::Accessed, Column::Created, Column::Owner,
-             Column::Group, Column::Permissions, Column::Location, Column::Items
+             Column::Size,        Column::Type,       Column::Modified,    Column::Accessed,
+             Column::Created,     Column::Owner,      Column::Group,       Column::Permissions,
+             Column::Location,    Column::Items,      Column::Dimensions,  Column::Duration,
+             Column::BitRate,     Column::AudioCodec, Column::VideoCodec,  Column::DatePhotographed,
+             Column::Width,       Column::Height,     Column::Orientation, Column::Album,
+             Column::Artist,      Column::Genre,      Column::ReleaseYear, Column::Track,
+             Column::AspectRatio, Column::ColorSpace, Column::FrameRate,   Column::PixelFormat
          })
     );
     TEST_CHECK(
         (luciole::moveDetailsColumn(defaults, Column::Modified, -1, {})
          == luciole::DetailsColumnOrder{
-             Column::Type, Column::Modified, Column::Size, Column::Accessed, Column::Created, Column::Owner,
-             Column::Group, Column::Permissions, Column::Location, Column::Items
+             Column::Type,        Column::Modified,   Column::Size,        Column::Accessed,
+             Column::Created,     Column::Owner,      Column::Group,       Column::Permissions,
+             Column::Location,    Column::Items,      Column::Dimensions,  Column::Duration,
+             Column::BitRate,     Column::AudioCodec, Column::VideoCodec,  Column::DatePhotographed,
+             Column::Width,       Column::Height,     Column::Orientation, Column::Album,
+             Column::Artist,      Column::Genre,      Column::ReleaseYear, Column::Track,
+             Column::AspectRatio, Column::ColorSpace, Column::FrameRate,   Column::PixelFormat
          })
     );
     TEST_CHECK(
         (luciole::moveDetailsColumn(defaults, Column::Type, 1, {.size = false})
          == luciole::DetailsColumnOrder{
-             Column::Modified, Column::Size, Column::Type, Column::Accessed, Column::Created, Column::Owner,
-             Column::Group, Column::Permissions, Column::Location, Column::Items
+             Column::Modified,    Column::Size,       Column::Type,        Column::Accessed,
+             Column::Created,     Column::Owner,      Column::Group,       Column::Permissions,
+             Column::Location,    Column::Items,      Column::Dimensions,  Column::Duration,
+             Column::BitRate,     Column::AudioCodec, Column::VideoCodec,  Column::DatePhotographed,
+             Column::Width,       Column::Height,     Column::Orientation, Column::Album,
+             Column::Artist,      Column::Genre,      Column::ReleaseYear, Column::Track,
+             Column::AspectRatio, Column::ColorSpace, Column::FrameRate,   Column::PixelFormat
          })
     );
     TEST_CHECK(
@@ -751,15 +854,24 @@ namespace {
     TEST_CHECK(
         (luciole::insertDetailsColumnBefore(defaults, Column::Type, std::nullopt)
          == luciole::DetailsColumnOrder{
-             Column::Size, Column::Modified, Column::Accessed, Column::Created, Column::Owner, Column::Group,
-             Column::Permissions, Column::Location, Column::Items, Column::Type
+             Column::Size,      Column::Modified,    Column::Accessed,    Column::Created,     Column::Owner,
+             Column::Group,     Column::Permissions, Column::Location,    Column::Items,       Column::Dimensions,
+             Column::Duration,  Column::BitRate,     Column::AudioCodec,  Column::VideoCodec,  Column::DatePhotographed,
+             Column::Width,     Column::Height,      Column::Orientation, Column::Album,       Column::Artist,
+             Column::Genre,     Column::ReleaseYear, Column::Track,       Column::AspectRatio, Column::ColorSpace,
+             Column::FrameRate, Column::PixelFormat, Column::Type
          })
     );
     TEST_CHECK(
         (luciole::insertDetailsColumnBefore(defaults, Column::Modified, Column::Type)
          == luciole::DetailsColumnOrder{
-             Column::Modified, Column::Type, Column::Size, Column::Accessed, Column::Created, Column::Owner,
-             Column::Group, Column::Permissions, Column::Location, Column::Items
+             Column::Modified,    Column::Type,       Column::Size,        Column::Accessed,
+             Column::Created,     Column::Owner,      Column::Group,       Column::Permissions,
+             Column::Location,    Column::Items,      Column::Dimensions,  Column::Duration,
+             Column::BitRate,     Column::AudioCodec, Column::VideoCodec,  Column::DatePhotographed,
+             Column::Width,       Column::Height,     Column::Orientation, Column::Album,
+             Column::Artist,      Column::Genre,      Column::ReleaseYear, Column::Track,
+             Column::AspectRatio, Column::ColorSpace, Column::FrameRate,   Column::PixelFormat
          })
     );
     TEST_CHECK(
@@ -1280,6 +1392,9 @@ int main() {
     testSortAndMetadata();
     testExtendedMetadataSort();
     testFolderSizeSort();
+    testMediaSort();
+    testMediaColumnText();
+    testDetailsColumnTables();
     testTextSortRefresh();
     testTextSortKeyPoolLifetime();
     testDetailsLayout();
