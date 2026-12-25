@@ -2422,6 +2422,157 @@ namespace {
     pump.until([&quietEnd] { return std::chrono::steady_clock::now() >= quietEnd; });
     TEST_CHECK(session.snapshot().generation == stableGen);
   }
+
+  // Rapid writes to one file in a large directory (> 512 entries) must patch the changed row in place
+  // without running a full directory rescan in either eager or catalogue mode.
+  void testLargeDirectorySingleFileEditPatchesInPlace(Pump& pump) {
+    Fixture fixture;
+    for (int i = 0; i < 640; ++i) {
+      fixture.write(std::format("recording-{:04d}.mp4", i), "mp4");
+    }
+    fs::create_symlink(fixture.path / "recording-0001.mp4", fixture.path / "link.mp4");
+
+    // Eager mode: a full rescan would re-run resolveLinks() and increment linkChecks past 1.
+    {
+      std::atomic<int> linkChecks{0};
+      DirectorySession session(0, {}, [&](const std::string&) {
+        linkChecks.fetch_add(1);
+        return false;
+      });
+      session.open(fixture.location());
+      ready(pump, session);
+      pump.until([&] { return linkChecks.load() == 1; });
+      TEST_CHECK(session.snapshot().entries.size() == 641);
+      const auto recId = entry(session, "recording-0000.mp4").id;
+      const auto peerId = entry(session, "recording-0639.mp4").id;
+      TEST_CHECK(entry(session, "recording-0000.mp4").size == 3);
+
+      bool droppedToLoading = false;
+      session.setChangedCallback([&] {
+        if (session.snapshot().status == DirectoryStatus::Loading) {
+          droppedToLoading = true;
+        }
+      });
+
+      for (int chunk = 0; chunk < 4; ++chunk) {
+        std::ofstream out(fixture.path / "recording-0000.mp4", std::ios::binary | std::ios::app);
+        out << "1234567890";
+        out.flush();
+        pump.once();
+      }
+
+      pump.until([&] { return entry(session, "recording-0000.mp4").size == 43; });
+      const auto settleEnd = std::chrono::steady_clock::now() + 150ms;
+      pump.until([&settleEnd] { return std::chrono::steady_clock::now() >= settleEnd; });
+      TEST_CHECK(!droppedToLoading);
+      TEST_CHECK(linkChecks.load() == 1);
+      TEST_CHECK(entry(session, "recording-0000.mp4").id == recId);
+      TEST_CHECK(entry(session, "recording-0639.mp4").id == peerId);
+      session.setChangedCallback({});
+    }
+
+    // Catalogue mode: in-place patching refreshes facts inside the same BrowseCatalogue instance.
+    {
+      std::atomic<int> linkChecks{0};
+      DirectorySession session(0, {}, [&](const std::string&) {
+        linkChecks.fetch_add(1);
+        return false;
+      });
+      session.setCatalogueEnabled(true);
+      session.open(fixture.location());
+      ready(pump, session);
+      pump.until([&] { return linkChecks.load() == 1; });
+      TEST_CHECK(session.snapshot().entries.isCatalogue());
+
+      const auto& initial = session.snapshot().entries;
+      std::size_t recIndex = initial.size();
+      for (std::size_t i = 0; i < initial.size(); ++i) {
+        if (initial.brief(i).name == "recording-0000.mp4") {
+          recIndex = i;
+          break;
+        }
+      }
+      TEST_CHECK(recIndex < initial.size());
+      session.requestMetadata(recIndex, initial.brief(recIndex).id);
+      pump.until([&] {
+        const auto* known = session.snapshot().entries.known(recIndex);
+        return known != nullptr && known->size == 43;
+      });
+
+      const auto beforeEntries = session.snapshot().entries;
+      {
+        std::ofstream out(fixture.path / "recording-0000.mp4", std::ios::binary | std::ios::app);
+        out << "1234567890";
+        out.flush();
+      }
+      pump.until([&] {
+        const auto* known = session.snapshot().entries.known(recIndex);
+        return known != nullptr && known->size == 53;
+      });
+      const auto settleEnd = std::chrono::steady_clock::now() + 150ms;
+      pump.until([&settleEnd] { return std::chrono::steady_clock::now() >= settleEnd; });
+      TEST_CHECK(session.snapshot().entries.sameCatalogue(beforeEntries));
+      TEST_CHECK(linkChecks.load() == 1);
+    }
+  }
+
+  // Multiple staggered writers in a large directory must not starve in-place updates by pushing out the timer.
+  void testLargeDirectoryConcurrentWritesDoNotStarve(Pump& pump) {
+    Fixture fixture;
+    for (int i = 0; i < 640; ++i) {
+      fixture.write(std::format("recording-{:04d}.mp4", i), "mp4");
+    }
+    fs::create_symlink(fixture.path / "recording-0003.mp4", fixture.path / "link.mp4");
+
+    std::atomic<int> linkChecks{0};
+    DirectorySession session(0, {}, [&](const std::string&) {
+      linkChecks.fetch_add(1);
+      return false;
+    });
+    session.open(fixture.location());
+    ready(pump, session);
+    pump.until([&] { return linkChecks.load() == 1; });
+
+    std::array<std::uint64_t, 3> observedSizes{3, 3, 3};
+    int updatesDuringBurst = 0;
+    session.setChangedCallback([&] {
+      bool advanced = false;
+      for (std::size_t w = 0; w < 3; ++w) {
+        const auto name = std::format("recording-{:04d}.mp4", w);
+        const auto size = entry(session, name).size.value_or(0);
+        if (size > observedSizes[w]) {
+          observedSizes[w] = size;
+          advanced = true;
+        }
+      }
+      if (advanced) {
+        ++updatesDuringBurst;
+      }
+    });
+
+    // Write every 80 ms across 3 files for ~1.44 s (faster than the 400 ms coalesce window).
+    constexpr int kTotalWrites = 18;
+    for (int step = 0; step < kTotalWrites; ++step) {
+      const auto name = std::format("recording-{:04d}.mp4", step % 3);
+      std::ofstream out(fixture.path / name, std::ios::binary | std::ios::app);
+      out << "1234567890";
+      out.flush();
+      const auto nextStep = std::chrono::steady_clock::now() + 80ms;
+      while (std::chrono::steady_clock::now() < nextStep) {
+        pump.once();
+      }
+    }
+
+    TEST_CHECK(updatesDuringBurst >= 2);
+    const std::uint64_t finalSize = 3 + static_cast<std::uint64_t>(kTotalWrites / 3) * 10;
+    pump.until([&] {
+      return entry(session, "recording-0000.mp4").size == finalSize
+          && entry(session, "recording-0001.mp4").size == finalSize
+          && entry(session, "recording-0002.mp4").size == finalSize;
+    });
+    TEST_CHECK(linkChecks.load() == 1);
+    session.setChangedCallback({});
+  }
 } // namespace
 
 int main() {
@@ -2476,6 +2627,8 @@ int main() {
     testDeferredSniffing(pump);
     testBrowseCatalogue(pump);
     testCatalogueContinuity();
+    testLargeDirectorySingleFileEditPatchesInPlace(pump);
+    testLargeDirectoryConcurrentWritesDoNotStarve(pump);
     testMediaFacts(pump);
     for (const auto* part : {"rescan", "retry", "stop", "edit"}) {
       testMediaFactsLifecycle(pump, part);

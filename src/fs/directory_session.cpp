@@ -109,7 +109,13 @@ namespace {
   constexpr std::chrono::milliseconds kMaxMediaPublishInterval{1600};
   // Delay between a change notification and its rescan; slow scans extend it up to the maximum.
   constexpr std::chrono::milliseconds kMonitorDelay{80};
+  // Collects writes to existing files in large folders before patching their rows.
+  constexpr std::chrono::milliseconds kMonitorWriteDelay{400};
   constexpr std::chrono::milliseconds kMaxMonitorDelay{2000};
+  constexpr std::size_t kLargeDirPatchThreshold = 512;
+  constexpr std::size_t kIncrementalPublishMinEntries = 512;
+  constexpr std::chrono::milliseconds kIncrementalInitialInterval{150};
+  constexpr std::chrono::milliseconds kIncrementalMaxInterval{1000};
   // A scan that finishes after further changes is discarded, unless nothing was published for this long.
   constexpr std::chrono::seconds kChurnPublishInterval{1};
   // Publishing at least this many entries, or replacing that many, frees enough heap to return it to the system.
@@ -725,6 +731,9 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     bool enumerating = true;
     bool accessPending = true;
     bool filesystemPending = true;
+    std::chrono::steady_clock::time_point lastIncrementalPublish = std::chrono::steady_clock::now();
+    std::chrono::milliseconds incrementalInterval = kIncrementalInitialInterval;
+    std::size_t incrementalPublishedCount = 0;
     ~Scan() { closeEnumerator(enumerator.get()); }
   };
 
@@ -807,6 +816,9 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
   guint timer = 0;
   bool dirty = false;
   bool entriesAccessInvalidated = false;
+  // Written files waiting for a patch; a full rescan requested by `dirty` covers them.
+  std::unordered_set<std::string> monitorChangedChildren;
+  bool monitorHasContentChange = false;
   bool networkFs = false;
   bool automount = false;
   std::optional<MountConfiguration> automountConfig;
@@ -1635,6 +1647,8 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
       scan.reset();
     }
     dirty = false;
+    monitorChangedChildren.clear();
+    monitorHasContentChange = false;
   }
 
   void stop() {
@@ -1778,8 +1792,12 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
       return;
     }
     // A folder that changes continuously is rescanned at most every other scan duration, so scanning cannot
-    // consume the whole main thread.
-    const auto delay = std::clamp(2 * lastScanDuration, kMonitorDelay, kMaxMonitorDelay);
+    // consume the whole main thread. For active writes in large directories, coalesce into a single leading-edge
+    // window before patching modified children in place, without restarting the timer on further writes.
+    auto delay = std::clamp(2 * lastScanDuration, kMonitorDelay, kMaxMonitorDelay);
+    if (monitorHasContentChange) {
+      delay = std::max(delay, kMonitorWriteDelay);
+    }
     timer = g_timeout_add_full(
         G_PRIORITY_DEFAULT, static_cast<guint>(delay.count()),
         [](gpointer data) -> gboolean {
@@ -1787,6 +1805,8 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
             state->timer = 0;
             if (state->updatesDeferred) {
               state->dirty = true;
+            } else if (!state->dirty && !state->monitorChangedChildren.empty()) {
+              state->patchChangedChildren();
             } else {
               state->begin(state->snapshot.status == DirectoryStatus::Ready, true, true);
             }
@@ -1798,6 +1818,22 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     );
   }
 
+  void patchChangedChildren() {
+    if (patchRunning) {
+      return; // applyInPlacePatch() schedules the waiting names.
+    }
+    // Writes also change the free space, which a rescan would have refreshed.
+    if (!scan->filesystemPending) {
+      scan->filesystemPending = true;
+      scan->filesystemError.reset();
+      queryFilesystem();
+    }
+    std::vector<std::string> names(monitorChangedChildren.begin(), monitorChangedChildren.end());
+    monitorChangedChildren.clear();
+    monitorHasContentChange = false;
+    beginPatch(std::move(names), true);
+  }
+
   void monitorChanged(GFile* file, GFile* other, GFileMonitorEvent event) {
     // Identities are keyed by child name; events about the folder itself or other locations name no child.
     const auto folder = gioFile(*snapshot.location);
@@ -1805,6 +1841,46 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
       return GString(g_file_has_parent(child, folder.get()) != FALSE ? g_file_get_basename(child) : nullptr);
     };
     const auto name = childName(file);
+    // For large directories, non-structural single-child content changes (e.g. active recordings) patch
+    // only the changed child(ren) in place after a bounded coalesce window instead of rescanning the
+    // entire directory on every write chunk.
+    const bool isNonStructuralChildEvent = name != nullptr
+        && std::string_view(name.get()) != ".hidden"
+        && (event == G_FILE_MONITOR_EVENT_CHANGED || event == G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT);
+    if (isNonStructuralChildEvent
+        && snapshot.status == DirectoryStatus::Ready
+        && snapshot.entries.size() > kLargeDirPatchThreshold
+        && !dirty
+        && !updatesDeferred
+        // A running scan may have read the child already, and a discarded one still owes its full rescan.
+        && scan
+        && !scan->enumerating) {
+      const auto idx = identities.findIndex(name.get());
+      if (idx && *idx < snapshot.entries.size()) {
+        const auto brief = snapshot.entries.brief(*idx);
+        const bool canPatch = !brief.symlink
+            && !snapshot.location->isRecent()
+            && !snapshot.location->isAdmin()
+            && !snapshot.location->isNetworkDiscovery()
+            && (monitorChangedChildren.size() < kMaxIncrementalBatch || monitorChangedChildren.contains(name.get()));
+        if (canPatch) {
+          monitorChangedChildren.emplace(name.get());
+          if (event == G_FILE_MONITOR_EVENT_CHANGED) {
+            monitorHasContentChange = true;
+          }
+          schedule();
+          return;
+        }
+      }
+    }
+    if (!monitorChangedChildren.empty()) {
+      // The rescan covers the waiting writes and must not sit out their longer delay.
+      monitorChangedChildren.clear();
+      monitorHasContentChange = false;
+      if (timer != 0) {
+        g_source_remove(std::exchange(timer, 0));
+      }
+    }
     // Same-directory renames transfer the source identity. A first addition can
     // acknowledge an entry a refresh already discovered; replacements and
     // delete/create sequences still get a new identity at the same name.
@@ -2060,6 +2136,29 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     if (!silent) {
       notify();
     }
+  }
+
+  // Shows the rows a slow first GIO listing has read so far, at growing intervals.
+  void publishIncrementalBatch() {
+    const auto now = std::chrono::steady_clock::now();
+    if (scan->background
+        || haveListing
+        || scan->entries.size() - scan->incrementalPublishedCount < kIncrementalPublishMinEntries
+        || now - scan->lastIncrementalPublish < scan->incrementalInterval) {
+      return;
+    }
+    DirectoryEntries batch(
+        std::vector<DirectoryEntry>(
+            scan->entries.begin() + static_cast<std::ptrdiff_t>(scan->incrementalPublishedCount), scan->entries.end()
+        )
+    );
+    scan->incrementalPublishedCount = scan->entries.size();
+    scan->lastIncrementalPublish = now;
+    scan->incrementalInterval = std::min(scan->incrementalInterval * 2, kIncrementalMaxInterval);
+    snapshot.entries = snapshot.incrementalResults ? DirectoryEntries::concatenate({snapshot.entries, std::move(batch)})
+                                                   : std::move(batch);
+    snapshot.incrementalResults = true;
+    notify();
   }
 
   // Local folders: readdir and statx on a worker, published in one step.
@@ -2519,6 +2618,9 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
         snapshot.entries = snapshot.entries.withFacts(std::move(facts));
       }
     } else {
+      if (std::ranges::none_of(names, [this](const auto& name) { return identities.findIndex(name).has_value(); })) {
+        return;
+      }
       std::vector<DirectoryEntry> entries(snapshot.entries.begin(), snapshot.entries.end());
       for (auto& entry : entries) {
         if (names.contains(entry.name)) {
@@ -2621,25 +2723,33 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
         found.emplace(name, &*types[i]);
       }
     }
-    std::vector<DirectoryEntry> entries(snapshot.entries.begin(), snapshot.entries.end());
-    bool changed = false;
-    for (auto& entry : entries) {
-      const auto type = found.find(entry.name);
-      if (type == found.end() || (entry.contentType && *entry.contentType == *type->second)) {
-        continue;
+    std::vector<std::pair<std::size_t, const std::string*>> updates;
+    if (!found.empty()) {
+      updates.reserve(found.size());
+      for (const auto& [name, newType] : found) {
+        if (const auto idx = identities.findIndex(name); idx && *idx < snapshot.entries.size()) {
+          const auto* existing = snapshot.entries.known(*idx);
+          if (existing && (!existing->contentType || *existing->contentType != *newType)) {
+            updates.emplace_back(*idx, newType);
+          }
+        }
       }
-      entry.contentType = InternedText(*type->second);
-      // The guessed type decided whether to probe.
-      entry.media = nullptr;
-      entry.queriedDetails = static_cast<std::uint8_t>(entry.queriedDetails & ~EntryDetails::Media);
-      entry.icon = icons.getLocal(entry.name.c_str(), G_FILE_TYPE_REGULAR, type->second->c_str(), *scan->folder);
-      changed = true;
     }
+    const bool changed = !updates.empty();
     const auto current = scan;
     current->sniffed = begin + types.size();
     const bool done = types.empty() || current->sniffed >= current->sniff->size();
     if (changed || done) {
       if (changed) {
+        std::vector<DirectoryEntry> entries(snapshot.entries.begin(), snapshot.entries.end());
+        for (const auto& [idx, newType] : updates) {
+          auto& entry = entries[idx];
+          entry.contentType = InternedText(*newType);
+          // The guessed type decided whether to probe.
+          entry.media = nullptr;
+          entry.queriedDetails = static_cast<std::uint8_t>(entry.queriedDetails & ~EntryDetails::Media);
+          entry.icon = icons.getLocal(entry.name.c_str(), G_FILE_TYPE_REGULAR, newType->c_str(), *scan->folder);
+        }
         snapshot.entries = std::move(entries);
         identities.rebase(snapshot.entries);
       }
@@ -2720,6 +2830,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
   void append(GFileInfo* info) {
     auto entry = readEntry(info, scan->folder, icons, scan->local, scan->trash);
     entry.id = identify(entry);
+    retainMedia(entry);
     scan->entries.push_back(std::move(entry));
   }
 
@@ -2753,8 +2864,11 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
               }
               if (limited) {
                 state->complete(FileError{FileErrorKind::Unsupported, i18n::tr("location.listing.tree-limit")});
-              } else if (!prefetch) {
-                state->nextBatch();
+              } else {
+                state->publishIncrementalBatch();
+                if (!prefetch && state->scan == request->scan) {
+                  state->nextBatch();
+                }
               }
             }
           }
@@ -3023,7 +3137,11 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     }
 
     if (!changed) {
-      syncProbe();
+      if (dirty || !monitorChangedChildren.empty()) {
+        schedule();
+      } else {
+        syncProbe();
+      }
       return;
     }
 
@@ -3040,7 +3158,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     if (scan != currentScan) {
       return;
     }
-    if (dirty) {
+    if (dirty || !monitorChangedChildren.empty()) {
       schedule();
     } else {
       syncProbe();
@@ -3185,6 +3303,7 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     if (snapshot.location->isTrash() && snapshot.error && snapshot.error->kind == FileErrorKind::Unsupported) {
       snapshot.error->message = i18n::tr("location.listing.trash-unavailable");
     }
+    snapshot.incrementalResults = false;
     snapshot.status = snapshot.error ? DirectoryStatus::Error : DirectoryStatus::Ready;
     if (snapshot.error) {
       g_cancellable_cancel(scan->cancellable.get());
@@ -3200,6 +3319,8 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
     automountActiveUntil = now + kAutomountIdleWindow;
     notifyProbeActivity();
     const auto published = scan;
+    // Requests for rows streamed while loading waited for this listing.
+    queueMedia();
     notify();
     if (trim) {
       scheduleHeapTrim();
