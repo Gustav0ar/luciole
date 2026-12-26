@@ -2549,6 +2549,7 @@ namespace {
     auto mounted = std::make_shared<std::atomic<bool>>(true);
     std::vector<std::chrono::steady_clock::time_point> attempts;
     int failures = 0;
+    std::size_t deferOnFailure = 0;
     bool failUnsupported = false;
     int probes = 0;
 
@@ -2567,6 +2568,9 @@ namespace {
           if (failures > 0) {
             --failures;
             attempts.push_back(std::chrono::steady_clock::now());
+            if (attempts.size() == deferOnFailure) {
+              session.setUpdatesDeferred(true);
+            }
             return luciole::FileError{luciole::FileErrorKind::Unavailable, "transient network stall"};
           }
           return std::nullopt;
@@ -2598,6 +2602,16 @@ namespace {
 
     TEST_CHECK(attempts.size() == 3);
     TEST_CHECK(attempts[2] - attempts[1] >= 100ms); // Second retry waits three 40 ms intervals.
+
+    // A retry that fails while updates are deferred keeps the listing and runs again once they resume.
+    attempts.clear();
+    deferOnFailure = 2;
+    failures = 2;
+    fixture.write("after-deferral.txt", "recovered");
+    pump.until([&] { return attempts.size() == 2; });
+    TEST_CHECK(session.snapshot().status == DirectoryStatus::Ready && hasEntry(session, "after-transient.txt"));
+    session.setUpdatesDeferred(false);
+    pump.until([&] { return hasEntry(session, "after-deferral.txt"); });
 
     failUnsupported = true;
     fixture.write("triggers-unsupported.txt", "limit");

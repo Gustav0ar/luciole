@@ -3223,13 +3223,14 @@ struct luciole::DirectorySession::State : std::enable_shared_from_this<State> {
       schedule();
       return false;
     }
-    // Without active polling, retry once before surfacing the error (testUnpolledReadRecovery).
+    // Without active polling, retry once before surfacing the error (testUnpolledReadRecovery). Deferred updates
+    // retry when they resume (testAutomountPatchAndRetry).
     const bool retryOnProbe = canProbe();
     if (scan->silent
         && error
         && snapshot.status == DirectoryStatus::Ready
         && (needsProbe() || monitored())
-        && (retryOnProbe || silentScanErrors == 0)
+        && (retryOnProbe || updatesDeferred || silentScanErrors == 0)
         && (error->kind == FileErrorKind::Unavailable
             || error->kind == FileErrorKind::NotMounted
             || error->kind == FileErrorKind::Other)) {
